@@ -12,9 +12,15 @@ internal const val LOCAL_AI_MESSAGE_PREFIX = "local:"
 internal fun aiConversationInputEnabled(info: AiInfo?, waiting: Boolean): Boolean =
     info?.inputAvailable == true && info.cli in setOf("codex", "claude", "agy") && !waiting
 
-internal fun effectiveAiTurnState(turnState: String, pendingSend: Boolean, waiting: Boolean, hasMessages: Boolean): String = when {
+internal fun effectiveAiTurnState(
+    turnState: String,
+    pendingSend: Boolean,
+    waiting: Boolean,
+    hasMessages: Boolean,
+    pendingSendTimedOut: Boolean = false,
+): String = when {
     waiting || turnState == "awaiting_input" -> "awaiting_input"
-    turnState == "running" || pendingSend -> "running"
+    turnState == "running" || (pendingSend && !pendingSendTimedOut) -> "running"
     hasMessages -> "idle"
     else -> ""
 }

@@ -507,9 +507,8 @@ class JeexApi(val auth: AuthStore) {
         return decode(raw("/api/sessions/$sessionId/ai-queue/${encodeQuery(taskId)}", "DELETE", encode(AiQueueDelete(revision = revision)), expectedIdentity = identity))
     }
 
-    suspend fun aiSend(sessionId: String, text: String) {
-        raw("/api/sessions/$sessionId/ai-conversation/input", "POST", encode(AiInputRequest(text)))
-    }
+    suspend fun aiSend(sessionId: String, text: String): AiSendReceipt =
+        decode(raw("/api/sessions/$sessionId/ai-conversation/input", "POST", encode(AiInputRequest(text))))
 
     suspend fun aiInterrupt(sessionId: String) {
         raw("/api/sessions/$sessionId/ai-conversation/interrupt", "POST", emptyBody())

@@ -1,10 +1,13 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -112,6 +115,45 @@ func queryCodexRecordCandidates(ctx context.Context, sshClient *ssh.Client, home
 
 func jsonString(s string) string { raw, _ := json.Marshal(s); return string(raw) }
 
+func codexRecordChoicePathValid(files *sftp.Client, home, name string) bool {
+	root := path.Clean(path.Join(home, ".codex", "sessions"))
+	clean := path.Clean(name)
+	if !strings.HasPrefix(clean, root+"/") || !strings.HasSuffix(clean, ".jsonl") {
+		return false
+	}
+	info, err := files.Stat(clean)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+		return false
+	}
+	file, err := files.Open(clean)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	// Read the leading metadata without allowing another directory to be
+	// selected implicitly. Empty directory means "validate the record itself".
+	id, cwd := codexTranscriptMetadata(file)
+	return id != "" && path.IsAbs(path.Clean(cwd)) && transcriptFilenameMatchesID(clean, id)
+}
+
+func codexTranscriptMetadata(file io.ReadSeeker) (id, cwd string) {
+	scanner := bufio.NewScanner(io.LimitReader(file, 256<<10))
+	scanner.Buffer(make([]byte, 4096), 256<<10)
+	for scanner.Scan() {
+		var record struct {
+			Type    string `json:"type"`
+			Payload struct {
+				ID  string `json:"id"`
+				CWD string `json:"cwd"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &record) == nil && record.Type == "session_meta" {
+			return record.Payload.ID, record.Payload.CWD
+		}
+	}
+	return "", ""
+}
+
 func (a *API) resolveAIRecord(ctx context.Context, files *sftp.Client, home string, meta store.TerminalSession, panePID, cli, directory string, sshClient *ssh.Client) (string, error) {
 	if cli != "codex" {
 		return resolveAIProcessTranscript(ctx, files, "/proc", home, meta.ID, panePID, cli, directory, sshClient)
@@ -122,8 +164,12 @@ func (a *API) resolveAIRecord(ctx context.Context, files *sftp.Client, home stri
 			return "", err
 		}
 		if choice.Process == process && choice.Path != "" {
-			valid, readErr := aiTranscriptFileMatches(files, choice.Path, cli, directory, "")
-			if readErr == nil && valid {
+			// A long-lived Codex process may switch to a thread with a different
+			// session_meta cwd while its OS process cwd stays unchanged. The
+			// choice was produced by an explicit picker selection or an exact
+			// post-send prompt match, so validate that it is a trusted rollout rather
+			// than incorrectly comparing it with the process cwd.
+			if codexRecordChoicePathValid(files, home, choice.Path) {
 				return choice.Path, nil
 			}
 		}

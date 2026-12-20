@@ -29,6 +29,9 @@ class AiTranscriptMergeTest {
         assertEquals("awaiting_input", effectiveAiTurnState("awaiting_input", true, false, true))
         assertEquals("running", effectiveAiTurnState("running", false, false, true))
         assertEquals("idle", effectiveAiTurnState("idle", false, false, true))
+        assertEquals("running", effectiveAiTurnState("idle", true, false, true))
+        assertEquals("idle", effectiveAiTurnState("idle", true, false, true, pendingSendTimedOut = true))
+        assertEquals("running", effectiveAiTurnState("running", true, false, true, pendingSendTimedOut = true))
     }
     private fun message(id: String, role: String, content: String) =
         AiMessage(id = id, role = role, content = content)

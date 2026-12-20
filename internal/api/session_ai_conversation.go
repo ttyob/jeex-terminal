@@ -206,7 +206,18 @@ func (a *API) sessionAIConversationInput(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusConflict, "ai_input_rejected", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "bytes": n, "status": "written"})
+	result := map[string]any{"success": true, "bytes": n, "status": "written"}
+	// A long-lived Codex TUI can switch threads without changing its PID. Match
+	// the prompt that just reached the PTY to the newly updated rollout so the
+	// conversation view does not remain pinned to a previous thread.
+	if cli == "codex" {
+		if record, directory := a.recoverCodexInputRecord(r.Context(), live, cli, input.Text); record != "" {
+			result["record"] = record
+			result["directory"] = directory
+			result["recordMatched"] = true
+		}
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 // Escape cancels a turn in both supported CLIs without terminating the CLI.

@@ -919,6 +919,7 @@ private class AiConversationState(initialInfo: AiInfo) {
     var runningSince by mutableStateOf(0L)
     var pendingSend by mutableStateOf(false)
     var pendingSendIsSlash by mutableStateOf(false)
+    var pendingSendTimedOut by mutableStateOf(false)
     // Remembers the transcript signature at the moment the user pressed Stop so
     // a CLI that cancels without appending a new transcript record does not stay
     // stuck in "running" on stale pushes.
@@ -1102,7 +1103,9 @@ private fun AiConversationState.ConversationContent(
 
     // A delivered message whose turn start the CLI has not logged yet is still
     // an active turn; without it the composer would look idle right after send.
-    val effectiveTurnState = effectiveAiTurnState(turnState, pendingSend, confirmation.waiting, messages.isNotEmpty())
+    val effectiveTurnState = effectiveAiTurnState(
+        turnState, pendingSend, confirmation.waiting, messages.isNotEmpty(), pendingSendTimedOut,
+    )
 
     LaunchedEffect(effectiveTurnState) {
         if (effectiveTurnState == "running") {
@@ -1112,13 +1115,21 @@ private fun AiConversationState.ConversationContent(
         }
     }
 
-    LaunchedEffect(pendingSend, pendingSendIsSlash, lastSentAt) {
-        if (pendingSend && pendingSendIsSlash && lastSentAt > 0L) {
-            delay(3_500L)
-            if (pendingSend && pendingSendIsSlash && turnState != "running") {
-                pendingSend = false
-                pendingSendIsSlash = false
-            }
+    LaunchedEffect(pendingSend, pendingSendIsSlash, lastSentAt, turnState) {
+        if (!pendingSend || lastSentAt <= 0L) {
+            pendingSendTimedOut = false
+            return@LaunchedEffect
+        }
+        delay(if (pendingSendIsSlash) 3_500L else 12_000L)
+        if (!pendingSend || turnState == "running") return@LaunchedEffect
+        if (pendingSendIsSlash) {
+            pendingSend = false
+            pendingSendIsSlash = false
+        } else {
+            // The HTTP write succeeded, but no authoritative transcript echo has
+            // arrived. Stop claiming that the Agent is executing while keeping the
+            // delivered local bubble and the visible synchronization warning.
+            pendingSendTimedOut = true
         }
     }
 
@@ -1223,7 +1234,9 @@ private fun AiConversationState.ConversationContent(
         // preparation runs. All presentation fields become visible together.
         val displayedBefore = messages
         val activitiesBefore = activities
-        val liveBefore = effectiveAiTurnState(turnState, pendingSend, confirmation.waiting, messages.isNotEmpty()) == "running" || confirmation.waiting
+        val liveBefore = effectiveAiTurnState(
+            turnState, pendingSend, confirmation.waiting, messages.isNotEmpty(), pendingSendTimedOut,
+        ) == "running" || confirmation.waiting
         val visibleIndex = listState.firstVisibleItemIndex
         val visibleOffset = listState.firstVisibleItemScrollOffset
         val wasScrolling = listState.isScrollInProgress
@@ -1311,22 +1324,26 @@ private fun AiConversationState.ConversationContent(
                 }
             } else {
                 initialSnapshotSeen = true
-                if (stream.turnState == "running") {
+                if (stream.turnState == "running" || reset) {
                     pendingSend = false
                     pendingSendIsSlash = false
+                    pendingSendTimedOut = false
                 }
             }
             if (pendingSend && pendingSendIsSlash && stream.turnState == "idle" &&
                 lastSentAt > 0L && System.currentTimeMillis() - lastSentAt >= 3_000L) {
                 pendingSend = false
                 pendingSendIsSlash = false
+                pendingSendTimedOut = false
             }
             history = nextHistory
             connectionVerified = true
             error = null
             loading = false
         }
-        val nextTurn = effectiveAiTurnState(turnState, pendingSend, confirmation.waiting, messages.isNotEmpty())
+        val nextTurn = effectiveAiTurnState(
+            turnState, pendingSend, confirmation.waiting, messages.isNotEmpty(), pendingSendTimedOut,
+        )
         val liveAfter = nextTurn == "running" || confirmation.waiting
         if (initialScrollDone && (displayedBefore != messages || activitiesBefore != activities || liveBefore != liveAfter)) {
             aiConversationRefreshTarget(
@@ -1916,17 +1933,44 @@ private fun AiConversationState.ConversationContent(
         messages = messages + AiMessage(id = localId, role = "user", content = text)
         pendingSend = true
         pendingSendIsSlash = text.startsWith("/")
+        pendingSendTimedOut = false
         historyBrowsing = false
         forceScrollBottom = true
         // The request outlives this screen so leaving mid-send never loses the
         // message; the next entry re-reads the transcript from the server.
         aiSendScope.launch {
             try {
-                api.aiSend(sessionId, text)
-                // Keep the cursors: the next poll asks only for what the CLI
-                // appended instead of downloading the whole history again.
+                val receipt = api.aiSend(sessionId, text)
                 lastSentAt = System.currentTimeMillis()
-                if (!wsFallback) {
+                if (receipt.record.isNotBlank() && receipt.record != record) {
+                    // A long-lived Codex TUI can switch threads while keeping the
+                    // same process. The server returned only after it matched this
+                    // exact prompt to the newly updated rollout, so discard the old
+                    // transcript now and reconnect directly to the matched source.
+                    val pendingLocal = messages.filter { it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }
+                    wsSocket?.stop()
+                    messages = pendingLocal
+                    activities = emptyList()
+                    sessionUsage = null
+                    cachedPosition = null
+                    signature = ""
+                    after = ""
+                    record = receipt.record
+                    history = AiConversationHistory()
+                    pendingTranscript = true
+                    pendingSendTimedOut = false
+                    loading = false
+                    connectionVerified = false
+                    error = null
+                    if (receipt.directory.isNotBlank()) {
+                        info = info?.copy(directory = receipt.directory)
+                    }
+                    invalidateControls()
+                    recordRefreshKey++
+                    pollTick++
+                } else if (!wsFallback) {
+                    // Keep the cursors: the next poll asks only for what the CLI
+                    // appended instead of downloading the whole history again.
                     wsSocket?.nudgeSync()
                 } else {
                     pollTick++
@@ -1935,6 +1979,7 @@ private fun AiConversationState.ConversationContent(
                 error = failure.message
                 pendingSend = false
                 pendingSendIsSlash = false
+                pendingSendTimedOut = false
                 messages = messages.filterNot { it.id == localId }
                 onRestoreDraft(text)
             } finally {
@@ -2038,7 +2083,9 @@ private fun AiConversationState.ConversationContent(
             verticalAlignment = Alignment.CenterVertically) {
             val status = error?.takeIf { it.isNotBlank() } ?: entryError?.takeIf { !sessionVerified && it.isNotBlank() } ?: if (!connectionVerified) {
                 if (messages.isEmpty()) "正在连接对话…" else "正在同步，显示上次内容"
-            } else if (catchingUp) "正在追赶最新记录…" else if (showSynced) "已同步最新内容" else ""
+            } else if (catchingUp) "正在追赶最新记录…"
+            else if (pendingSendTimedOut) "消息已投递，等待 Agent 记录同步"
+            else if (showSynced) "已同步最新内容" else ""
             AnimatedContent(
                 targetState = status,
                 transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
@@ -3489,12 +3536,14 @@ private fun MessageBubble(
         }
         val shownContent = aiMessageShownContent(message.content, visibleChars, shouldAnimate)
         val isTypingNow = shouldAnimate && visibleChars < message.content.length
-        val displaySender = remember(message.model, senderFallback) {
+        val displayAgent = aiSenderName(cli)
+        val displayModel = remember(message.model, senderFallback) {
             aiModelDisplayName(message.model).ifBlank { senderFallback }
-        }
+        }.takeUnless { it.equals(displayAgent, ignoreCase = true) }.orEmpty()
         val displayTime = remember(message.timestamp) {
             formatAiMessageTime(message.timestamp)
         }
+        val displayDetail = listOf(displayModel, displayTime).filter { it.isNotBlank() }.joinToString(" · ")
         Column(Modifier.fillMaxWidth().padding(end = 20.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -3512,16 +3561,16 @@ private fun MessageBubble(
                 Spacer(Modifier.width(9.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = displaySender,
+                        text = displayAgent,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (displayTime.isNotEmpty()) {
+                    if (displayDetail.isNotEmpty()) {
                         Text(
-                            text = displayTime,
+                            text = displayDetail,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                             maxLines = 1,
@@ -3622,15 +3671,27 @@ private fun LiveAssistantCard(
                 }
             }
             Spacer(Modifier.width(9.dp))
-            Text(
-                text = senderFallback.ifBlank { aiSenderName(cli) },
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = aiSenderName(cli),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (senderFallback.isNotBlank() &&
+                    !senderFallback.equals(aiSenderName(cli), ignoreCase = true)
+                ) {
+                    Text(
+                        text = senderFallback,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),

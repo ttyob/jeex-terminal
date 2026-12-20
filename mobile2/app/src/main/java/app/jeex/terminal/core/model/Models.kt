@@ -263,6 +263,16 @@ data class AiControls(
 )
 
 @Serializable
+data class AiSendReceipt(
+    val success: Boolean = false,
+    val bytes: Long = 0,
+    val status: String = "",
+    val record: String = "",
+    val directory: String = "",
+    val recordMatched: Boolean = false,
+)
+
+@Serializable
 data class AiControlResult(
     val success: Boolean = false,
     val sessionId: String = "",
