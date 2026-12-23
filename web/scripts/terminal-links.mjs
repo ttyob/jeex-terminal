@@ -153,6 +153,20 @@ try {
   }
 
   const ios = 'ios/Aurora/ServerViews.swift'
+  const workflow = '.github/workflows/apple-client-release.yml'
+  for (const separator of ['、', '，', ',', ';', '；', '：', ':', '|', '。', '！', '？', '…', '）', '】', '”']) {
+    const files = [workflow, 'linux-client-release.yml', 'windows-client-release.yml', 'server.yml']
+    await paint(`  • 已删除 ${files.join(separator)}，以后推送或操作不再触发任何 GitHub 云端构建。`, 180)
+    const links = await page.evaluate(() => window.links(1))
+    assert.deepEqual(links.map(link => link.text), [workflow], separator)
+    assert.equal(links[0].range.end.x - links[0].range.start.x + 1, workflow.length)
+    await paint(`${workflow}${separator}src/second.yml`)
+    assert.deepEqual(await page.evaluate(async () => (await window.links(1)).map(link => link.text)), [workflow, 'src/second.yml'], separator)
+  }
+  for (const path of ['src/a,b.yml', 'src/(lib.v1)/test.yml', 'src/(draft.v2).txt', 'https://example.org/a.yml,b.yml?q=x;y']) {
+    await paint(path)
+    assert.deepEqual(await page.evaluate(async () => (await window.links(1)).map(link => link.text)), [path])
+  }
   const android = 'android/app/src/main/java/com/aurora/emby/LaunchScreen.kt'
   const harmony = 'harmony/entry/src/main/ets/components/ServerScreens.ets'
   const shot = '.build/tmp/20261223-082514-mobile-server-card-designs/ios-server-manager-n1.png'

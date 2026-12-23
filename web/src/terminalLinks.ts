@@ -4,7 +4,19 @@ const imageExtension = /\.(?:avif|bmp|gif|jpe?g|png|webp)$/i;
 const htmlExtension = /\.html?$/i;
 const urlPrefix = /^https?:\/\//i;
 const tokenPattern = /[^\s\u200b"'`<>]+/g;
-const fileBoundary = /\.[a-z\d]{1,12}(?=[)\]}）】》」，。；：、](?![/.]))/gi;
+const openings: Record<string, string> = {
+  "(": ")", "[": "]", "{": "}", "（": "）", "［": "］", "｛": "｝", "【": "】", "《": "》", "「": "」", "『": "』", "〈": "〉", "“": "”", "‘": "’",
+};
+const openingFor = Object.fromEntries(Object.entries(openings).map(([open, close]) => [close, open]));
+const prosePunctuation = /[，。！？；：、…]/;
+const listSeparator = /[,;:!|]/;
+const fileExtension = /\.[a-z\d]{1,12}/gi;
+
+function tokenStart(raw: string) {
+  let index = 0;
+  while (openings[raw[index]] || raw[index] === "!" || raw[index] === "<") index++;
+  return index;
+}
 
 // TUI prose can put several parenthesized paths in one whitespace token.
 // Keep offsets in the original row so wide characters map to the right cells.
@@ -12,12 +24,16 @@ function* linkTokens(text: string) {
   for (const match of text.matchAll(tokenPattern)) {
     const raw = match[0];
     let start = 0;
-    if (!/^[([{!]*https?:\/\//i.test(raw)) {
-      for (const boundary of raw.matchAll(fileBoundary)) {
-        const end = boundary.index + boundary[0].length;
-        yield { raw: raw.slice(start, end), start: match.index + start };
-        start = end + 1;
-      }
+    for (const extension of raw.matchAll(fileExtension)) {
+      const end = extension.index + extension[0].length;
+      const separator = raw[end];
+      if (!separator || !(openingFor[separator] || prosePunctuation.test(separator) || listSeparator.test(separator))) continue;
+      // Keep directory components such as (lib.v1)/ and filenames like (draft.v2).txt.
+      if (openingFor[separator] && /[/.]/.test(raw[end + 1] || "")) continue;
+      const part = raw.slice(start, end);
+      if (urlPrefix.test(part.slice(tokenStart(part))) || /[?#]/.test(part)) break;
+      yield { raw: part, start: match.index + start };
+      start = end + 1;
     }
     if (start < raw.length) yield { raw: raw.slice(start), start: match.index + start };
   }
@@ -284,20 +300,14 @@ function logicalRows(terminal: Terminal, row: number) {
 }
 
 function trimToken(raw: string, offset: number) {
-  let value = raw;
-  let start = offset;
-  while (/^[([<{!]/.test(value)) {
-    value = value.slice(1);
-    start++;
-  }
+  const prefix = tokenStart(raw);
+  let value = raw.slice(prefix);
+  const start = offset + prefix;
   if (urlPrefix.test(value)) {
-    const openings: Record<string, string> = {
-      "(": ")", "[": "]", "{": "}", "（": "）", "［": "］", "｛": "｝", "【": "】", "《": "》", "「": "」", "『": "』", "〈": "〉",
-    };
     const depth = new Map<string, number>();
     for (let index = 0; index < value.length; index++) {
       const character = value[index];
-      if (/[，。！？；：、…]/.test(character)) {
+      if (prosePunctuation.test(character)) {
         value = value.slice(0, index);
         break;
       }
@@ -305,7 +315,7 @@ function trimToken(raw: string, offset: number) {
         depth.set(openings[character], (depth.get(openings[character]) || 0) + 1);
         continue;
       }
-      if (Object.values(openings).includes(character)) {
+      if (openingFor[character]) {
         const remaining = depth.get(character) || 0;
         if (remaining > 0) depth.set(character, remaining - 1);
         else {
@@ -315,16 +325,12 @@ function trimToken(raw: string, offset: number) {
       }
     }
   }
-  const openingFor: Record<string, string> = {
-    ")": "(", "]": "[", "}": "{",
-    "）": "（", "］": "［", "｝": "｛", "】": "【", "》": "《", "」": "「", "』": "『", "〉": "〈",
-  };
   while (value) {
     const last = value.at(-1)!;
     const opening = openingFor[last];
     // Keep balanced URL delimiters (including IPv6 brackets), but discard
     // an unmatched closing delimiter supplied by surrounding prose/Markdown.
-    if (/[.,!?;:>，。！？；：、…]/.test(last) || (opening &&
+    if (prosePunctuation.test(last) || listSeparator.test(last) || /[.?>]/.test(last) || (opening &&
       value.split(last).length > value.split(opening).length)) value = value.slice(0, -1);
     else break;
   }
@@ -343,11 +349,9 @@ function pathToken(value: string, start: number) {
 }
 
 function leadingToken(row: RowText) {
-  tokenPattern.lastIndex = 0;
-  for (const match of row.text.matchAll(tokenPattern)) {
-    if (marginToken.test(match[0])) continue;
-    const start = match.index || 0;
-    return { raw: match[0], start, end: start + match[0].length };
+  for (const { raw, start } of linkTokens(row.text)) {
+    if (marginToken.test(raw)) continue;
+    return { raw, start, end: start + raw.length };
   }
 }
 
