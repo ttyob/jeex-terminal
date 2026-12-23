@@ -14,6 +14,13 @@ const marginToken = /^[│┃║┆┊]+$/;
 export type TerminalLinkKind = "url" | "image" | "file" | "file-name";
 type LinkKind = TerminalLinkKind;
 type TerminalLinkHandler = (event: MouseEvent, value: string, kind: LinkKind) => void;
+type TerminalHyperlinkMatch = {
+  value: string;
+  kind: LinkKind;
+  sourceStart: number;
+  sourceLength: number;
+  embedded: boolean;
+};
 
 // OSC 8 carries its destination separately from the visible label. Only route
 // web URLs and files on the connected host; never navigate arbitrary schemes.
@@ -38,23 +45,86 @@ function directTerminalHyperlinkTarget(value: string): { value: string; kind: Li
   return { value: path, kind: imageExtension.test(path) ? "image" : "file" };
 }
 
-export function terminalHyperlinkTarget(raw: string): { value: string; kind: LinkKind } | undefined {
+function terminalHyperlinkMatch(raw: string): TerminalHyperlinkMatch | undefined {
+  const leading = raw.length - raw.trimStart().length;
   const value = raw.trim();
   if (!value || value.length > 8192 || /[\x00-\x1f\x7f]/.test(value)) return;
   const direct = directTerminalHyperlinkTarget(value);
-  if (direct) return direct;
+  if (direct) return { ...direct, sourceStart: leading, sourceLength: value.length, embedded: false };
   // Never turn another application's URI into a host path. Only plain prose or
   // the two explicitly supported file schemes may use the suffix fallback.
   if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/^(?:file|sandbox):/i.test(value)) return;
 
   // Some TUIs put the visible row text in OSC 8 instead of a hidden URI. Only
   // accept the path suffix and continue routing it as a file on this host.
-  const embedded = value.match(embeddedPathPattern)?.[0];
+  const match = value.match(embeddedPathPattern);
+  const embedded = match?.[0];
   if (!embedded) return;
-  return directTerminalHyperlinkTarget(embedded) ?? {
+  const target = directTerminalHyperlinkTarget(embedded) ?? {
     value: embedded,
     kind: imageExtension.test(embedded.split(/[?#]/, 1)[0] || "") ? "image" : "file",
   };
+  return {
+    ...target,
+    sourceStart: leading + (match.index || 0),
+    sourceLength: embedded.length,
+    embedded: true,
+  };
+}
+
+export function terminalHyperlinkTarget(raw: string): { value: string; kind: LinkKind } | undefined {
+  const match = terminalHyperlinkMatch(raw);
+  return match ? { value: match.value, kind: match.kind } : undefined;
+}
+
+function linkRangeForMatch(
+  terminal: Terminal,
+  range: IBufferRange,
+  match: TerminalHyperlinkMatch,
+): IBufferRange | undefined {
+  if (!match.embedded) return range;
+  const wantedStart = match.sourceStart;
+  const wantedEnd = match.sourceStart + match.sourceLength - 1;
+  let offset = 0;
+  let start: { x: number; y: number } | undefined;
+  let end: { x: number; y: number } | undefined;
+  for (let y = range.start.y; y <= range.end.y; y++) {
+    const line = terminal.buffer.active.getLine(y - 1);
+    if (!line) return;
+    const first = y === range.start.y ? range.start.x - 1 : 0;
+    const last = y === range.end.y ? range.end.x - 1 : terminal.cols - 1;
+    for (let x = first; x <= last; x++) {
+      const cell = line.getCell(x);
+      if (!cell || cell.getWidth() === 0) continue;
+      const chars = cell.getChars() || " ";
+      for (let index = 0; index < chars.length; index++) {
+        if (offset === wantedStart) start = { x: x + 1, y };
+        if (offset === wantedEnd) end = { x: x + 1, y };
+        if (start && end) return { start, end };
+        offset++;
+      }
+    }
+  }
+  return;
+}
+
+function eventCell(terminal: Terminal, event: MouseEvent) {
+  const screen = terminal.element?.querySelector<HTMLElement>(".xterm-screen");
+  if (!screen) return;
+  const box = screen.getBoundingClientRect();
+  if (!box.width || !box.height || event.clientX < box.left || event.clientX >= box.right ||
+      event.clientY < box.top || event.clientY >= box.bottom) return;
+  return {
+    x: Math.min(terminal.cols, Math.floor((event.clientX - box.left) * terminal.cols / box.width) + 1),
+    y: terminal.buffer.active.viewportY +
+      Math.min(terminal.rows - 1, Math.floor((event.clientY - box.top) * terminal.rows / box.height)) + 1,
+  };
+}
+
+function rangeContainsCell(range: IBufferRange, cell: { x: number; y: number }) {
+  const afterStart = cell.y > range.start.y || cell.y === range.start.y && cell.x >= range.start.x;
+  const beforeEnd = cell.y < range.end.y || cell.y === range.end.y && cell.x <= range.end.x;
+  return afterStart && beforeEnd;
 }
 
 export function createTerminalHyperlinkHandler(
@@ -65,15 +135,23 @@ export function createTerminalHyperlinkHandler(
   let hovered: { value: string; range: IBufferRange } | undefined;
   const linkHandler: ILinkHandler = {
     allowNonHttpProtocols: true,
-    activate(event, value) {
+    activate(event, value, range) {
       const terminal = getTerminal();
       if (!terminal || event.button !== 0 || terminal.hasSelection()) return;
+      const match = terminalHyperlinkMatch(value);
+      const activationRange = match ? linkRangeForMatch(terminal, range, match) : undefined;
+      const cell = eventCell(terminal, event);
+      if (!activationRange || !cell || !rangeContainsCell(activationRange, cell)) return;
       event.preventDefault();
-      const target = terminalHyperlinkTarget(value);
-      if (target) handler(event, target.value, target.kind);
+      if (match) handler(event, match.value, match.kind);
       else unsupported();
     },
-    hover(_event, value, range) { hovered = { value, range }; },
+    hover(_event, value, range) {
+      const terminal = getTerminal();
+      const match = terminalHyperlinkMatch(value);
+      const activationRange = terminal && match ? linkRangeForMatch(terminal, range, match) : range;
+      hovered = activationRange ? { value, range: activationRange } : undefined;
+    },
     leave() { hovered = undefined; },
   };
   return {
@@ -137,13 +215,41 @@ function trimToken(raw: string, offset: number) {
     value = value.slice(1);
     start++;
   }
-  const openingFor: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
+  if (urlPrefix.test(value)) {
+    const openings: Record<string, string> = {
+      "(": ")", "[": "]", "{": "}", "（": "）", "［": "］", "｛": "｝", "【": "】", "《": "》", "「": "」", "『": "』", "〈": "〉",
+    };
+    const depth = new Map<string, number>();
+    for (let index = 0; index < value.length; index++) {
+      const character = value[index];
+      if (/[，。！？；：、…]/.test(character)) {
+        value = value.slice(0, index);
+        break;
+      }
+      if (openings[character]) {
+        depth.set(openings[character], (depth.get(openings[character]) || 0) + 1);
+        continue;
+      }
+      if (Object.values(openings).includes(character)) {
+        const remaining = depth.get(character) || 0;
+        if (remaining > 0) depth.set(character, remaining - 1);
+        else {
+          value = value.slice(0, index);
+          break;
+        }
+      }
+    }
+  }
+  const openingFor: Record<string, string> = {
+    ")": "(", "]": "[", "}": "{",
+    "）": "（", "］": "［", "｝": "｛", "】": "【", "》": "《", "」": "「", "』": "『", "〉": "〈",
+  };
   while (value) {
     const last = value.at(-1)!;
     const opening = openingFor[last];
     // Keep balanced URL delimiters (including IPv6 brackets), but discard
     // an unmatched closing delimiter supplied by surrounding prose/Markdown.
-    if (/[.,!?;:>]/.test(last) || (opening &&
+    if (/[.,!?;:>，。！？；：、…]/.test(last) || (opening &&
       value.split(last).length > value.split(opening).length)) value = value.slice(0, -1);
     else break;
   }
@@ -296,9 +402,14 @@ function linksFor(terminal: Terminal, lineNumber: number, handler: TerminalLinkH
   const links: ILink[] = [];
   for (const match of text.matchAll(tokenPattern)) {
     const token = trimToken(match[0], match.index || 0);
+    const target = terminalHyperlinkTarget(token.value);
     let kind: LinkKind | undefined;
     if (urlPrefix.test(token.value)) kind = "url";
     else if (imageExtension.test(token.value.split(/[?#]/, 1)[0] || "")) kind = "image";
+    // Git and other command output commonly print repository-relative paths.
+    // Require a path separator so arbitrary prose such as `README.md` is not
+    // silently treated as a remote file.
+    else if (target?.kind === "file" && token.value.includes("/")) kind = "file";
     else if (htmlExtension.test(token.value)) {
       // Codex's internal file buttons can emit only styled text, not OSC 8.
       // A basename alone carries no trustworthy directory information.

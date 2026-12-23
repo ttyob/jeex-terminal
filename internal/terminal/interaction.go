@@ -157,18 +157,47 @@ func (s *Session) writeInteraction(ctx context.Context, fingerprint, action, tex
 	return s.writeObserved(ctx, fingerprint, action == "text", data, observe)
 }
 
+// aiPromptBytes preserves bracketed paste for text that can otherwise trigger
+// terminal editing behavior. Single-line plain text does not need that mode.
+func aiPromptBytes(text string) ([]byte, bool, error) {
+	if strings.TrimSpace(text) == "" || len(text) > 48<<10 || !utf8.ValidString(text) {
+		return nil, false, ErrInteractionInvalid
+	}
+	paste := false
+	for _, r := range text {
+		if r != '\n' && r != '\r' && r != '\t' && unicode.IsControl(r) {
+			return nil, false, ErrInteractionInvalid
+		}
+		if r == '\n' || r == '\r' || r == '\t' {
+			paste = true
+		}
+	}
+	if paste {
+		return []byte("\x1b[200~" + text + "\x1b[201~\r"), true, nil
+	}
+	return []byte(text + "\r"), false, nil
+}
+
+// WriteAIPrompt submits immediate conversation input without requiring a
+// bracketed-paste declaration for a plain single-line prompt. Antigravity does
+// not consistently enable that declaration, although ordinary typing remains
+// available in its composer.
+func (s *Session) WriteAIPrompt(ctx context.Context, text string) (int, error) {
+	data, _, err := aiPromptBytes(text)
+	if err != nil {
+		return 0, err
+	}
+	return s.WriteExternal(ctx, data)
+}
+
 // WriteAIPromptObserved rechecks the foreground, screen and intervening user
 // input inside the input lock before submitting a queued, possibly multiline prompt.
 func (s *Session) WriteAIPromptObserved(ctx context.Context, fingerprint, text string) (int, error) {
-	if strings.TrimSpace(text) == "" || len(text) > 48<<10 || !utf8.ValidString(text) {
-		return 0, ErrInteractionInvalid
+	data, paste, err := aiPromptBytes(text)
+	if err != nil {
+		return 0, err
 	}
-	for _, r := range text {
-		if unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' {
-			return 0, ErrInteractionInvalid
-		}
-	}
-	return s.writeObserved(ctx, fingerprint, true, []byte("\x1b[200~"+text+"\x1b[201~\r"), s.ObserveInteraction)
+	return s.writeObserved(ctx, fingerprint, paste, data, s.ObserveInteraction)
 }
 func (s *Session) writeObserved(ctx context.Context, fingerprint string, requiresPaste bool, data []byte, observe func(context.Context) (InteractionObservation, error)) (int, error) {
 	if len(fingerprint) != 64 {

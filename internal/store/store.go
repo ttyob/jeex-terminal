@@ -1589,6 +1589,20 @@ func (s *Store) DeleteFileShare(userID, id string) error {
 	return nil
 }
 
+func (s *Store) DeleteFileShares(userID string, inactiveOnly bool, now time.Time) (int64, error) {
+	query := `DELETE FROM file_shares WHERE user_id=?`
+	args := []any{userID}
+	if inactiveOnly {
+		query += ` AND (revoked_at IS NOT NULL OR expires_at<=?)`
+		args = append(args, now.UTC())
+	}
+	result, err := s.DB.Exec(query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 func (s *Store) SetFileSharePassword(userID, id, passwordHash string) (FileShare, error) {
 	result, err := s.DB.Exec(`UPDATE file_shares SET password_hash=? WHERE user_id=? AND id=?`, passwordHash, userID, id)
 	if err != nil {

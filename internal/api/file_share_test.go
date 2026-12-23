@@ -2,10 +2,13 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -232,6 +235,54 @@ func TestFileShareOwnerCanResetPasswordAndDeleteRecord(t *testing.T) {
 	}
 	if _, err := database.FileShareByID("user-1", share.ID); err == nil {
 		t.Fatal("deleted share still exists")
+	}
+}
+
+func TestFileShareOwnerCanBulkCleanRecords(t *testing.T) {
+	database := openFileShareTestStore(t)
+	defer database.Close()
+	now := time.Now().UTC()
+	for index, share := range []store.FileShare{
+		{ID: "active-share", ExpiresAt: now.Add(time.Hour)},
+		{ID: "expired-share", ExpiresAt: now.Add(-time.Hour)},
+		{ID: "revoked-share", ExpiresAt: now.Add(time.Hour)},
+	} {
+		share.UserID = "user-1"
+		share.HostID = "host-1"
+		share.SessionID = "session-1"
+		share.FileName = share.ID + ".txt"
+		share.RemotePath = "/srv/" + share.ID + ".txt"
+		share.TokenHash = security.TokenHash("bulk-cleanup-token-" + strconv.Itoa(index))
+		share.TokenEnc = "encrypted"
+		share.CreatedAt = now
+		if err := database.CreateFileShare(share); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := database.RevokeFileShare("user-1", "revoked-share", now); err != nil {
+		t.Fatal(err)
+	}
+	a := newFileShareTestAPI(t, database)
+	request := httptest.NewRequest(http.MethodDelete, "/api/file-shares?scope=inactive", nil)
+	request = request.WithContext(context.WithValue(request.Context(), userKey, store.User{ID: "user-1"}))
+	recorder := httptest.NewRecorder()
+	a.deleteFileShares(recorder, request)
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"deleted":2`) {
+		t.Fatalf("inactive cleanup status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if _, err := database.FileShareByID("user-1", "active-share"); err != nil {
+		t.Fatalf("active share was removed: %v", err)
+	}
+
+	request = httptest.NewRequest(http.MethodDelete, "/api/file-shares?scope=all", nil)
+	request = request.WithContext(context.WithValue(request.Context(), userKey, store.User{ID: "user-1"}))
+	recorder = httptest.NewRecorder()
+	a.deleteFileShares(recorder, request)
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"deleted":1`) {
+		t.Fatalf("all cleanup status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if _, err := database.FileShareByID("user-1", "active-share"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("all cleanup retained active share: %v", err)
 	}
 }
 

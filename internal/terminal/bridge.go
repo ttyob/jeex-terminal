@@ -425,7 +425,7 @@ func (s *Session) WriteExternal(ctx context.Context, data []byte) (int, error) {
 			return
 		}
 		if !paste {
-			done <- written{err: fmt.Errorf("%w: 终端尚未启用 bracketed paste，无法安全粘贴多行；请先在终端打开支持粘贴的 shell 或 CLI", ErrExternalInputRejected)}
+			done <- written{err: fmt.Errorf("%w: 终端尚未启用 bracketed paste，无法安全粘贴包含换行或制表符的文本；请改用单行消息", ErrExternalInputRejected)}
 			return
 		}
 		if err := s.leaveTmuxHistoryMode(); err != nil {

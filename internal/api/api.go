@@ -301,6 +301,7 @@ func (a *API) Router() http.Handler {
 		r.Get("/api/sftp/{hostID}/list", a.sftpList)
 		r.Post("/api/sftp/{hostID}/share", a.createFileShare)
 		r.Get("/api/file-shares", a.fileShares)
+		r.Delete("/api/file-shares", a.deleteFileShares)
 		r.Delete("/api/file-shares/{id}", a.revokeFileShare)
 		r.Delete("/api/file-shares/{id}/record", a.deleteFileShare)
 		r.Put("/api/file-shares/{id}/password", a.updateFileSharePassword)

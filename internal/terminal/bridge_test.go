@@ -130,3 +130,18 @@ func TestBridgeTailWriterAndPasteDetection(t *testing.T) {
 		}
 	}
 }
+
+func TestBridgeAIPromptSingleLineWritesWithoutPasteMode(t *testing.T) {
+	writer := &bridgeWriter{}
+	s := &Session{buffer: newRingBuffer(64), stdin: writer}
+	if n, err := s.WriteAIPrompt(context.Background(), "hello"); err != nil || n != len("hello\r") {
+		t.Fatalf("plain prompt: n=%d err=%v", n, err)
+	}
+	if writer.String() != "hello\r" {
+		t.Fatalf("plain prompt bytes changed: %q", writer.String())
+	}
+	before := writer.Len()
+	if _, err := s.WriteAIPrompt(context.Background(), "first\nsecond"); !errors.Is(err, ErrExternalInputRejected) || writer.Len() != before {
+		t.Fatalf("multiline prompt accepted without paste mode: %v", err)
+	}
+}

@@ -41,6 +41,9 @@ const newPassword = ref("");
 const confirmPassword = ref("");
 const passwordSaving = ref(false);
 const passwordError = ref("");
+const cleanupOpen = ref(false);
+const cleanupScope = ref<"inactive" | "all">();
+const cleanupError = ref("");
 let refreshTimer: number | undefined;
 
 const counts = computed(() => ({
@@ -65,6 +68,9 @@ watch(() => props.modelValue, (open) => {
   if (!open) {
     detailOpen.value = false;
     passwordOpen.value = false;
+    cleanupOpen.value = false;
+    cleanupScope.value = undefined;
+    cleanupError.value = "";
     return;
   }
   query.value = "";
@@ -185,7 +191,7 @@ async function revoke(item: FileShareOwnerView) {
       { confirmButtonText: "立即中止", cancelButtonText: "取消", type: "warning", closeOnClickModal: false },
     );
     await api(`/api/file-shares/${encodeURIComponent(item.id)}`, { method: "DELETE" });
-    await loadShares(true);
+    await loadShares();
     ElMessage.success("文件分享已中止");
   } catch (cause) {
     if (cause !== "cancel" && cause !== "close")
@@ -208,6 +214,36 @@ async function remove(item: FileShareOwnerView) {
   } catch (cause) {
     if (cause !== "cancel" && cause !== "close")
       ElMessage.error(cause instanceof Error ? cause.message : "删除分享失败");
+  }
+}
+
+function openCleanup() {
+  cleanupError.value = "";
+  cleanupScope.value = undefined;
+  cleanupOpen.value = true;
+}
+
+async function cleanupShares(scope: "inactive" | "all") {
+  if (cleanupScope.value) return;
+  cleanupScope.value = scope;
+  cleanupError.value = "";
+  try {
+    const result = await api<{ deleted: number }>(`/api/file-shares?scope=${scope}`, {
+      method: "DELETE",
+    });
+    await loadShares(true);
+    if (scope === "all") {
+      detailOpen.value = false;
+      selected.value = undefined;
+    }
+    cleanupOpen.value = false;
+    ElMessage.success(scope === "all"
+      ? `已清理全部 ${result.deleted} 条分享记录`
+      : `已清理 ${result.deleted} 条失效分享`);
+  } catch (cause) {
+    cleanupError.value = cause instanceof Error ? cause.message : "清理分享记录失败";
+  } finally {
+    cleanupScope.value = undefined;
   }
 }
 
@@ -263,6 +299,7 @@ function statusLabel(item: FileShare) {
         </div>
         <div class="my-shares-tools">
           <label class="my-shares-search"><Search :size="14" /><input v-model="query" aria-label="搜索分享" placeholder="搜索文件、路径或主机" /><button v-if="query" type="button" aria-label="清除搜索" @click="query = ''">×</button></label>
+          <el-button :icon="Trash2" :disabled="!counts.all" @click="openCleanup">清理</el-button>
           <el-button :icon="RefreshCw" :loading="refreshing" aria-label="刷新分享列表" @click="loadShares(true)" />
         </div>
       </div>
@@ -295,6 +332,23 @@ function statusLabel(item: FileShare) {
         </div>
       </div>
     </div>
+
+    <el-dialog v-model="cleanupOpen" title="清理分享记录" width="min(460px, calc(100vw - 28px))" class="my-shares-cleanup-dialog" append-to-body :close-on-click-modal="false">
+      <template #header><div class="my-share-detail-title"><Trash2 :size="18" /><span>清理分享记录</span></div></template>
+      <div class="my-shares-cleanup">
+        <p>清理会彻底删除分享记录，相关链接立即失效；远程原文件不会被删除。</p>
+        <div class="my-shares-cleanup-counts">
+          <span><small>失效记录</small><strong>{{ counts.ended }}</strong></span>
+          <span><small>全部分享</small><strong>{{ counts.all }}</strong></span>
+        </div>
+        <span v-if="cleanupError" class="my-share-password-error" role="alert">{{ cleanupError }}</span>
+      </div>
+      <template #footer>
+        <el-button :disabled="Boolean(cleanupScope)" @click="cleanupOpen = false">取消</el-button>
+        <el-button type="warning" plain :loading="cleanupScope === 'inactive'" :disabled="Boolean(cleanupScope) || !counts.ended" @click="cleanupShares('inactive')">清理失效（{{ counts.ended }}）</el-button>
+        <el-button type="danger" :loading="cleanupScope === 'all'" :disabled="Boolean(cleanupScope) || !counts.all" @click="cleanupShares('all')">清理全部（{{ counts.all }}）</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="detailOpen" title="分享详情" width="min(640px, calc(100vw - 28px))" class="my-share-detail-dialog" append-to-body>
       <template #header><div class="my-share-detail-title"><QrCode :size="18" /><span>分享详情</span></div></template>
@@ -417,12 +471,18 @@ function statusLabel(item: FileShare) {
 .my-share-password-error { color: var(--danger); font-size: 11px; }
 .my-share-password-note { display: flex; align-items: flex-start; gap: 6px; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .my-share-password-note svg { flex: 0 0 auto; color: var(--accent); }
+.my-shares-cleanup { display: grid; gap: 14px; }
+.my-shares-cleanup p { margin: 0; color: var(--text-soft); font-size: 12px; line-height: 1.65; }
+.my-shares-cleanup-counts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.my-shares-cleanup-counts span { display: flex; align-items: baseline; justify-content: space-between; padding: 9px 11px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface-2); }
+.my-shares-cleanup-counts small { color: var(--muted); font-size: 11px; }
+.my-shares-cleanup-counts strong { color: var(--text); font-size: 16px; }
 @media (max-width: 760px) {
   .my-shares-toolbar { align-items: stretch; flex-direction: column; gap: 8px; }
   .my-shares-tabs { overflow-x: auto; }
   .my-shares-tabs button { flex: 0 0 auto; }
-  .my-shares-tools { width: 100%; }
-  .my-shares-search { width: 100%; }
+  .my-shares-tools { width: 100%; flex-wrap: wrap; }
+  .my-shares-search { width: 100%; flex: 1 0 100%; }
   .my-shares-table-wrap { overflow: visible; border: 0; }
   .my-shares-table { min-width: 0; }
   .my-shares-table-head { display: none; }

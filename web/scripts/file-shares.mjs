@@ -52,6 +52,12 @@ const shares = [
     passwordRequired: false, expiresAt: new Date(now - 3600000).toISOString(), createdAt: new Date(now - 86400000).toISOString(),
     active: false, revokedAt: new Date(now - 3600000).toISOString(), url: '/file-share/expired-token',
   },
+  {
+    id: 'revoked-share', hostID: 'host-2', sessionID: '', fileName: 'cancelled-export.xlsx',
+    remotePath: '/srv/exports/cancelled-export.xlsx', hostName: '备份服务器', fileSize: 4096, downloadCount: 1,
+    passwordRequired: false, expiresAt: new Date(now + 3600000).toISOString(), createdAt: new Date(now - 7200000).toISOString(),
+    active: false, revokedAt: new Date(now - 1800000).toISOString(), url: '/file-share/revoked-token',
+  },
 ]
 const requests = []
 const errors = []
@@ -70,9 +76,23 @@ try {
     const path = new URL(request.url()).pathname
     let status = 200
     let body = {}
-    requests.push({ method: request.method(), path })
+    requests.push({ method: request.method(), path, search: new URL(request.url()).search })
     if (path === '/api/csrf') body = { token: 'share-fixture-csrf-token' }
     else if (path === '/api/file-shares' && request.method() === 'GET') body = shares
+    else if (path === '/api/file-shares' && request.method() === 'DELETE') {
+      const scope = new URL(request.url()).searchParams.get('scope')
+      const before = shares.length
+      if (scope === 'all') shares.splice(0)
+      else if (scope === 'inactive') {
+        for (let index = shares.length - 1; index >= 0; index--) {
+          const share = shares[index]
+          if (!share.active || new Date(share.expiresAt).getTime() <= Date.now()) shares.splice(index, 1)
+        }
+      } else {
+        status = 400
+      }
+      body = { deleted: before - shares.length }
+    }
     else if (path === '/api/file-shares/active-share/password' && request.method() === 'PUT') {
       assert.equal(request.postDataJSON().password, 'new-secret')
       const index = shares.findIndex(item => item.id === 'active-share')
@@ -95,13 +115,14 @@ try {
   await dialog.getByText('/srv/releases/release-notes.pdf', { exact: true }).waitFor()
   await dialog.getByText('7.0 MB', { exact: true }).waitFor()
   await dialog.getByText('12', { exact: true }).first().waitFor()
-  assert.equal(await dialog.locator('[role="row"]').count(), 4)
+  assert.equal(await dialog.locator('[role="row"]').count(), 5)
 
   await dialog.getByRole('tab', { name: /有效分享/ }).click()
   assert.equal(await dialog.getByText('/srv/backups/old-backup.zip', { exact: true }).count(), 0)
   assert.equal(await dialog.getByText('/home/dev/public-report.csv', { exact: true }).count(), 1)
   await dialog.getByRole('tab', { name: /已结束/ }).click()
   assert.equal(await dialog.getByText('/srv/backups/old-backup.zip', { exact: true }).count(), 1)
+  assert.equal(await dialog.getByText('/srv/exports/cancelled-export.xlsx', { exact: true }).count(), 1)
   await dialog.getByRole('tab', { name: /^全部/ }).click()
 
   await dialog.getByRole('textbox', { name: '搜索分享' }).fill('public-report')
@@ -138,12 +159,24 @@ try {
   await detail.getByRole('button', { name: '关闭', exact: true }).click()
 
   await dialog.getByRole('tab', { name: /已结束/ }).click()
-  await dialog.getByRole('button', { name: '删除分享记录' }).click()
+  await dialog.locator('.my-shares-row').filter({ hasText: '/srv/backups/old-backup.zip' })
+    .getByRole('button', { name: '删除分享记录' }).click()
   const confirm = page.getByRole('dialog', { name: '删除分享记录' })
   await confirm.getByRole('button', { name: '彻底删除' }).click()
   await confirm.waitFor({ state: 'hidden' })
-  await dialog.getByText('还没有文件分享').waitFor({ state: 'hidden' }).catch(() => {})
   assert.equal(await dialog.getByText('/srv/backups/old-backup.zip', { exact: true }).count(), 0)
+
+  await dialog.getByRole('button', { name: '清理', exact: true }).click()
+  const cleanup = page.getByRole('dialog', { name: '清理分享记录' })
+  await cleanup.getByRole('button', { name: '清理失效（1）' }).waitFor()
+  await cleanup.getByRole('button', { name: '清理全部（3）' }).waitFor()
+  await cleanup.screenshot({ path: shots + 'cleanup-desktop.png' })
+  await cleanup.getByRole('button', { name: '清理失效（1）' }).click()
+  await cleanup.waitFor({ state: 'hidden' })
+  assert.equal(await dialog.getByText('/srv/exports/cancelled-export.xlsx', { exact: true }).count(), 0)
+  await dialog.getByRole('tab', { name: /^全部/ }).click()
+  assert.equal(await dialog.getByText('/srv/releases/release-notes.pdf', { exact: true }).count(), 1)
+  assert(requests.some(item => item.method === 'DELETE' && item.path === '/api/file-shares' && item.search === '?scope=inactive'))
   assert(requests.some(item => item.method === 'PUT' && item.path.endsWith('/password')))
   assert(requests.some(item => item.method === 'DELETE' && item.path.endsWith('/record')))
   await page.waitForTimeout(450)
@@ -172,8 +205,15 @@ try {
   assert.deepEqual(mobileSizes.labelIcon, { width: 13, height: 13 })
   assert.equal(await detail.evaluate(element => element.scrollWidth > element.clientWidth), false)
   await detail.screenshot({ path: shots + 'detail-mobile.png' })
+  await detail.getByRole('button', { name: '关闭', exact: true }).click()
+  await dialog.getByRole('tab', { name: /^全部/ }).click()
+  await dialog.getByRole('button', { name: '清理', exact: true }).click()
+  await cleanup.getByRole('button', { name: '清理全部（2）' }).click()
+  await cleanup.waitFor({ state: 'hidden' })
+  await dialog.getByText('还没有文件分享').waitFor()
+  assert(requests.some(item => item.method === 'DELETE' && item.path === '/api/file-shares' && item.search === '?scope=all'))
   assert.deepEqual(errors, [])
-  console.log('PASS: my file shares tabs, metadata, search, QR detail, link copy, password reset, record deletion and mobile layout')
+  console.log('PASS: my file shares tabs, metadata, search, QR detail, link copy, password reset, scoped cleanup, record deletion and mobile layout')
 } catch (error) {
   const page = browser?.contexts()[0]?.pages()[0]
   if (page) {

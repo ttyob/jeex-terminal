@@ -179,6 +179,24 @@ func (a *API) fileShares(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+func (a *API) deleteFileShares(w http.ResponseWriter, r *http.Request) {
+	user := currentUser(r)
+	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+	if scope != "inactive" && scope != "all" {
+		writeError(w, http.StatusBadRequest, "invalid_share_cleanup_scope", "清理范围必须是失效分享或全部分享")
+		return
+	}
+	deleted, err := a.store.DeleteFileShares(user.ID, scope == "inactive", time.Now().UTC())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "share_cleanup_failed", "清理分享记录失败")
+		return
+	}
+	_ = a.store.Audit(user.ID, "file_shares_cleaned", "user", user.ID, a.clientIP(r), map[string]any{
+		"scope": scope, "deleted": deleted,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
+}
+
 func (a *API) revokeFileShare(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	share, err := a.store.RevokeFileShare(user.ID, chi.URLParam(r, "id"), time.Now().UTC())

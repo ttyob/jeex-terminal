@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Image
@@ -122,6 +123,8 @@ import app.jeex.terminal.feature.ai.AiMonitorState
 import app.jeex.terminal.feature.ai.AiMonitorProcessBridge
 import app.jeex.terminal.feature.ai.AiTaskMonitorService
 import app.jeex.terminal.feature.ai.aiNotificationsPermissionGranted
+import app.jeex.terminal.feature.downloads.DownloadCenterScreen
+import app.jeex.terminal.feature.downloads.DownloadRepository
 import app.jeex.terminal.feature.security.AppLockConfig
 import app.jeex.terminal.feature.security.RelockPolicy
 import app.jeex.terminal.feature.security.canUseSystemAuth
@@ -172,6 +175,8 @@ private fun notificationsAllowed(context: Context): Boolean {
 fun SettingsScreen(
     api: JeexApi,
     auth: AuthStore,
+    downloads: DownloadRepository,
+    visible: Boolean = true,
     onSignedOut: () -> Unit,
     onServerSwitched: (needsLogin: Boolean) -> Unit = {},
     themeMode: ThemeMode,
@@ -189,6 +194,7 @@ fun SettingsScreen(
         context.getSharedPreferences("jeex_terminal", Context.MODE_PRIVATE)
     }
     var page by remember { mutableStateOf(SettingsPage.Root) }
+    var downloadsOpen by remember { mutableStateOf(false) }
     var fontSize by remember { mutableIntStateOf(prefs.getInt("fontSize", 14)) }
     var busy by remember { mutableStateOf(false) }
     var bgBusy by remember { mutableStateOf(false) }
@@ -274,8 +280,8 @@ fun SettingsScreen(
         }
     }
 
-    BackHandler(enabled = page != SettingsPage.Root) {
-        page = SettingsPage.Root
+    BackHandler(enabled = downloadsOpen || page != SettingsPage.Root) {
+        if (downloadsOpen) downloadsOpen = false else page = SettingsPage.Root
     }
 
     val pickBackground = rememberLauncherForActivityResult(
@@ -306,6 +312,15 @@ fun SettingsScreen(
         val next = value.coerceIn(7, 30)
         fontSize = next
         prefs.edit().putInt("fontSize", next).apply()
+    }
+
+    if (downloadsOpen) {
+        DownloadCenterScreen(
+            repository = downloads,
+            visible = visible,
+            onBack = { downloadsOpen = false },
+        )
+        return
     }
 
     val displayUser = auth.lastUsername.ifBlank { "未知用户" }
@@ -502,7 +517,18 @@ fun SettingsScreen(
                         )
                     }
 
-                    // Group 2: Security
+                    // Group 2: Local files
+                    GroupedCard {
+                        SettingsListRow(
+                            icon = Icons.Rounded.Download,
+                            iconBg = Color(0xFFF59E0B),
+                            title = "下载中心",
+                            value = "查看下载记录",
+                            onClick = { downloadsOpen = true },
+                        )
+                    }
+
+                    // Group 3: Security
                     GroupedCard {
                         SettingsListRow(
                             icon = Icons.Rounded.Fingerprint,
@@ -513,7 +539,7 @@ fun SettingsScreen(
                         )
                     }
 
-                    // Group 3: Updates & About
+                    // Group 4: Updates & About
                     GroupedCard {
                         SettingsListRow(
                             icon = Icons.Rounded.SystemUpdate,

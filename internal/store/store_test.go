@@ -484,6 +484,51 @@ func TestFileShareManagementFieldsAndDelete(t *testing.T) {
 	}
 }
 
+func TestFileShareBulkCleanupScopes(t *testing.T) {
+	s := testStore(t)
+	for _, user := range []string{"u1", "u2"} {
+		if err := s.CreateUser(user, user, "hash", "user"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC()
+	create := func(id, user string, expires time.Time) {
+		t.Helper()
+		if err := s.CreateFileShare(FileShare{
+			ID: id, UserID: user, HostID: "host-1", FileName: id + ".txt", RemotePath: "/srv/" + id + ".txt",
+			TokenHash: "hash-" + id, TokenEnc: "encrypted-" + id, ExpiresAt: expires, CreatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create("active", "u1", now.Add(time.Hour))
+	create("expired", "u1", now.Add(-time.Hour))
+	create("revoked", "u1", now.Add(time.Hour))
+	create("other-user", "u2", now.Add(-time.Hour))
+	if _, err := s.RevokeFileShare("u1", "revoked", now); err != nil {
+		t.Fatal(err)
+	}
+
+	deleted, err := s.DeleteFileShares("u1", true, now)
+	if err != nil || deleted != 2 {
+		t.Fatalf("inactive cleanup deleted=%d err=%v", deleted, err)
+	}
+	if _, err := s.FileShareByID("u1", "active"); err != nil {
+		t.Fatalf("active share was removed: %v", err)
+	}
+	for _, id := range []string{"expired", "revoked"} {
+		if _, err := s.FileShareByID("u1", id); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("inactive share %s still exists: %v", id, err)
+		}
+	}
+	if deleted, err = s.DeleteFileShares("u1", false, now); err != nil || deleted != 1 {
+		t.Fatalf("all cleanup deleted=%d err=%v", deleted, err)
+	}
+	if _, err := s.FileShareByID("u2", "other-user"); err != nil {
+		t.Fatalf("cross-user share was removed: %v", err)
+	}
+}
+
 func TestTerminalShareLifecycle(t *testing.T) {
 	s := testStore(t)
 	if err := s.CreateUser("u1", "user", "hash", "user"); err != nil {

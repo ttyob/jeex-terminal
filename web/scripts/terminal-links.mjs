@@ -173,6 +173,9 @@ try {
   // prose/Markdown closing delimiter should be removed.
   for (const [text, url] of [
     ['(https://example.com/wiki/Function_(math)).', 'https://example.com/wiki/Function_(math)'],
+    ['https://apps.apple.com/cn/app/id1521794714）。', 'https://apps.apple.com/cn/app/id1521794714'],
+    ['https://apps.apple.com/cn/app/id1521794714）。后续说明', 'https://apps.apple.com/cn/app/id1521794714'],
+    ['https://example.com/路径（中文），', 'https://example.com/路径（中文）'],
     ['https://[::1]:8080/', 'https://[::1]:8080/'],
     ['https://[::1]', 'https://[::1]'],
     ['(https://example.com/image.png)', 'https://example.com/image.png'],
@@ -250,6 +253,29 @@ try {
     await dialog.locator('.el-dialog__headerbtn').click()
     await dialog.waitFor({ state: 'hidden' })
   }
+  const relativePath = 'application/common/service/CustomerFollowService.php'
+  await paint(`  ${relativePath} | 4 +++-`)
+  let relativeLinks = await page.evaluate(() => window.links(1))
+  assert.deepEqual(relativeLinks.map(link => link.text), [relativePath])
+  await downloadSharedFile(`/project/${relativePath}`, 'link-host', 5)
+
+  // Dragging across a relative path selects it without opening the file
+  // dialog. A later ordinary click must still activate the same link after the
+  // user has deliberately selected terminal text beforehand.
+  await paint(`  ${relativePath} | 4 +++-`)
+  const relativePoint = await page.locator('.terminal-canvas > .xterm .xterm-screen').evaluate(element => {
+    const box = element.getBoundingClientRect()
+    return { x: box.left + 5.5 * box.width / window.terminal.cols,
+      y: box.top + .5 * box.height / window.terminal.rows }
+  })
+  await page.mouse.move(relativePoint.x, relativePoint.y)
+  await page.mouse.down()
+  await page.mouse.move(relativePoint.x + 180, relativePoint.y, { steps: 10 })
+  await page.mouse.up()
+  assert.ok(await page.evaluate(() => window.terminal.hasSelection()))
+  assert.equal(await page.locator('.terminal-link-dialog:visible').count(), 0, 'dragging a relative path must not open its file dialog')
+  await downloadSharedFile(`/project/${relativePath}`, 'link-host', 5)
+  console.log('Relative git paths select safely and remain clickable after text selection')
   const imagePreview = async (url, column, expectedSource, row = 0) => {
     await click(column, row)
     await page.locator('.image-preview-dialog').waitFor({ state: 'visible', timeout: 5000 })
@@ -289,6 +315,8 @@ try {
   await paint(`设计图：${embeddedPath}`)
   const embeddedLinks = await page.evaluate(() => window.links(1))
   assert.deepEqual(embeddedLinks.map(link => link.text), [embeddedPath], 'a prose prefix must stay outside the path link')
+  await click(1)
+  assert.equal(await page.locator('.image-preview-dialog:visible, .terminal-link-dialog:visible').count(), 0, 'Chinese prose before a plain path must not activate the path')
   await imagePreview(embeddedPath, 10, `/api/sftp/link-host/preview-image?path=${encodeURIComponent('/project/' + embeddedPath)}&session=link-test`)
 
   await paint(`结合刚才的 iPhone 实机截图 (${embeddedPath}) 来看`)
@@ -309,6 +337,8 @@ try {
 
   const visibleRowLink = `• 设计图： ${embeddedPath}`
   await paint(osc(visibleRowLink, visibleRowLink))
+  await click(2)
+  assert.equal(await page.locator('.image-preview-dialog:visible, .terminal-link-dialog:visible').count(), 0, 'a Chinese OSC label prefix must not activate its embedded file path')
   await imagePreview(embeddedPath, 13, `/api/sftp/link-host/preview-image?path=${encodeURIComponent('/project/' + embeddedPath)}&session=link-test`)
   console.log('Chinese prose, balanced delimiters, list bullets and redraw-wrapped file paths stay clickable')
 

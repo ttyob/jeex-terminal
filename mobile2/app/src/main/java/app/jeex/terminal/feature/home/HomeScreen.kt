@@ -20,7 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
@@ -56,7 +55,6 @@ import app.jeex.terminal.core.net.AuthStore
 import app.jeex.terminal.core.net.JeexApi
 import app.jeex.terminal.feature.ai.QuickChatScreen
 import app.jeex.terminal.feature.ai.AiScreen
-import app.jeex.terminal.feature.downloads.DownloadCenterScreen
 import app.jeex.terminal.feature.downloads.DownloadRepository
 import app.jeex.terminal.feature.ai.AiBinding
 import app.jeex.terminal.feature.ai.AiBindingStore
@@ -82,7 +80,6 @@ private enum class HomeTab(val label: String, val icon: ImageVector) {
     Ai("AI", Icons.Rounded.AutoAwesome),
     Chat("问答", Icons.Rounded.AutoAwesome),
     Hosts("主机", Icons.Rounded.Dns),
-    Downloads("下载", Icons.Rounded.Download),
     Settings("设置", Icons.Rounded.Settings),
 }
 
@@ -240,11 +237,6 @@ fun HomeScreen(
                             onBack = { selected = HomeTab.Sessions.name },
                         )
 
-                        HomeTab.Downloads -> DownloadCenterScreen(
-                            repository = downloads,
-                            visible = visible && active,
-                        )
-
                         HomeTab.Hosts -> HostsScreen(
                             api = api,
                             active = visible && active,
@@ -258,6 +250,8 @@ fun HomeScreen(
                         HomeTab.Settings -> SettingsScreen(
                             api = api,
                             auth = auth,
+                            downloads = downloads,
+                            visible = visible && active,
                             onSignedOut = onSignedOut,
                             onServerSwitched = onServerSwitched,
                             themeMode = themeMode,

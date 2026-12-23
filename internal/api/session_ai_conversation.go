@@ -200,8 +200,7 @@ func (a *API) sessionAIConversationInput(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusConflict, "ai_cli_not_running", "当前会话没有运行受支持的 AI CLI，请先回到 Codex、Claude Code 或 Antigravity 对话")
 		return
 	}
-	data := []byte("\x1b[200~" + input.Text + "\x1b[201~\r")
-	n, err := live.WriteExternal(ctx, data)
+	n, err := live.WriteAIPrompt(ctx, input.Text)
 	if err != nil {
 		writeError(w, http.StatusConflict, "ai_input_rejected", err.Error())
 		return
