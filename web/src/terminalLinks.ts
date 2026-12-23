@@ -3,7 +3,25 @@ import type { IBufferRange, ILink, ILinkHandler, ILinkProvider, Terminal } from 
 const imageExtension = /\.(?:avif|bmp|gif|jpe?g|png|webp)$/i;
 const htmlExtension = /\.html?$/i;
 const urlPrefix = /^https?:\/\//i;
-const tokenPattern = /[^\s"'`<>]+/g;
+const tokenPattern = /[^\s\u200b"'`<>]+/g;
+const fileBoundary = /\.[a-z\d]{1,12}(?=[)\]}）】》」，。；：、](?![/.]))/gi;
+
+// TUI prose can put several parenthesized paths in one whitespace token.
+// Keep offsets in the original row so wide characters map to the right cells.
+function* linkTokens(text: string) {
+  for (const match of text.matchAll(tokenPattern)) {
+    const raw = match[0];
+    let start = 0;
+    if (!/^[([{!]*https?:\/\//i.test(raw)) {
+      for (const boundary of raw.matchAll(fileBoundary)) {
+        const end = boundary.index + boundary[0].length;
+        yield { raw: raw.slice(start, end), start: match.index + start };
+        start = end + 1;
+      }
+    }
+    if (start < raw.length) yield { raw: raw.slice(start), start: match.index + start };
+  }
+}
 // Codex and other TUIs sometimes place a prose prefix in the same terminal
 // token as the path. Match a complete path suffix while keeping ordinary
 // Markdown punctuation outside the clickable range.
@@ -58,19 +76,21 @@ function terminalHyperlinkMatch(raw: string): TerminalHyperlinkMatch | undefined
 
   // Some TUIs put the visible row text in OSC 8 instead of a hidden URI. Only
   // accept the path suffix and continue routing it as a file on this host.
-  const match = value.match(embeddedPathPattern);
-  const embedded = match?.[0];
-  if (!embedded) return;
-  const target = directTerminalHyperlinkTarget(embedded) ?? {
-    value: embedded,
-    kind: imageExtension.test(embedded.split(/[?#]/, 1)[0] || "") ? "image" : "file",
-  };
-  return {
-    ...target,
-    sourceStart: leading + (match.index || 0),
-    sourceLength: embedded.length,
-    embedded: true,
-  };
+  for (const token of linkTokens(value)) {
+    const match = token.raw.match(embeddedPathPattern);
+    if (!match) continue;
+    const embedded = match[0];
+    const target = directTerminalHyperlinkTarget(embedded) ?? {
+      value: embedded,
+      kind: imageExtension.test(embedded.split(/[?#]/, 1)[0] || "") ? "image" : "file",
+    };
+    return {
+      ...target,
+      sourceStart: leading + token.start + (match.index || 0),
+      sourceLength: embedded.length,
+      embedded: true,
+    };
+  }
 }
 
 export function terminalHyperlinkTarget(raw: string): { value: string; kind: LinkKind } | undefined {
@@ -378,19 +398,19 @@ function visualLinks(terminal: Terminal, requestedRow: number, handler: Terminal
   for (let startRow = firstRow; startRow <= requestedRow; startRow++) {
     const row = rowText(terminal, startRow);
     if (!row) continue;
-    for (const match of row.text.matchAll(tokenPattern)) {
-      const initial = trimToken(match[0], match.index || 0);
-      const initialEnd = (match.index || 0) + match[0].length;
+    for (const { raw: fragment, start } of linkTokens(row.text)) {
+      const initial = trimToken(fragment, start);
+      const initialEnd = start + fragment.length;
       if (!visualLinkKind(initial.value, row, initialEnd, terminal.cols)) continue;
 
       const pieces: RowText[] = [{
-        text: match[0],
-        columns: row.columns.slice(match.index || 0, (match.index || 0) + match[0].length),
+        text: fragment,
+        columns: row.columns.slice(start, initialEnd),
         row: startRow,
       }];
-      let raw = match[0];
+      let raw = fragment;
       let currentRow = row;
-      let tokenEnd = (match.index || 0) + match[0].length;
+      let tokenEnd = initialEnd;
       for (let nextRow = startRow + 1;
         nextRow < terminal.buffer.active.length && nextRow <= startRow + visualLinkSearchRows;
         nextRow++) {
@@ -462,8 +482,8 @@ function linksFor(terminal: Terminal, lineNumber: number, handler: TerminalLinkH
   if (!rows.length) return [];
   const text = rows.map((row) => row.text).join("");
   const links: ILink[] = [];
-  for (const match of text.matchAll(tokenPattern)) {
-    const token = trimToken(match[0], match.index || 0);
+  for (const { raw, start: offset } of linkTokens(text)) {
+    const token = trimToken(raw, offset);
     const target = terminalHyperlinkTarget(token.value);
     let kind: LinkKind | undefined;
     if (urlPrefix.test(token.value)) kind = "url";

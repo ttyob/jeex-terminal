@@ -156,6 +156,28 @@ try {
   const android = 'android/app/src/main/java/com/aurora/emby/LaunchScreen.kt'
   const harmony = 'harmony/entry/src/main/ets/components/ServerScreens.ets'
   const shot = '.build/tmp/20261223-082514-mobile-server-card-designs/ios-server-manager-n1.png'
+  for (const spacer of ['', '\u200b', ' ']) {
+    await paint(`  • iOS (${ios})：已实机截图验收通过${spacer}(${shot})。`, 150)
+    const links = await page.evaluate(() => window.links(1))
+    assert.deepEqual(links.map(link => link.text), [ios, shot])
+    const box = await page.locator('.terminal-canvas > .xterm .xterm-screen').boundingBox()
+    for (const [column, expected] of [[10, ios], [37, undefined], [43, undefined], [65, shot]]) {
+      await page.mouse.move(box.x + (column + .5) * box.width / 150, box.y + box.height / 48)
+      const hovered = await page.evaluate(() => window.terminal._core.linkifier.currentLink?.link.text)
+      assert.equal(hovered, expected)
+      const underline = await page.evaluate(() => {
+        const canvas = document.querySelector('.xterm-link-layer')
+        if (!canvas) return [...document.querySelectorAll('.xterm-rows > div:first-child span')]
+          .filter(span => span.style.textDecoration.includes('underline')).map(span => span.textContent).join('')
+        const ctx = canvas.getContext('2d')
+        const width = canvas.width / window.terminal.cols
+        const height = canvas.height / window.terminal.rows
+        return [10, 37, 43, 65].map(x => ctx.getImageData((x + .5) * width, 0, 1, height).data
+          .some((value, i) => i % 4 === 3 && value > 0))
+      })
+      assert.deepEqual(underline, windows ? expected ?? '' : [expected === ios, false, false, expected === shot])
+    }
+  }
   await paint([
     `  • iOS (${ios})：已完成 + 实机截图验收通过 (${shot})，包含自定义图标。`,
     `  • Android (${android})：已完成 + Kotlin 编译通过 (BUILD SUCCESSFUL)。`,
@@ -321,6 +343,15 @@ try {
     })
     await page.locator('.image-preview-dialog .el-dialog__headerbtn').click()
     await page.locator('.image-preview-dialog').waitFor({ state: 'hidden' })
+  }
+  const report = `  • iOS (${ios})：已实机截图验收通过(${shot})。`
+  for (const text of [report, osc(report, report)]) {
+    await page.waitForFunction(() => !document.querySelector('.el-message'), undefined, { timeout: 6000 })
+    await paint(text, 150)
+    await click(43)
+    assert.equal(await page.locator('.image-preview-dialog:visible, .terminal-link-dialog:visible').count(), 0)
+    await downloadSharedFile(`/project/${ios}`, 'link-host', 10)
+    await imagePreview(shot, 65, `/api/sftp/link-host/preview-image?path=${encodeURIComponent('/project/' + shot)}&session=link-test`)
   }
   for (const mode of ['plain', 'tmux', 'normal']) {
     await page.evaluate(mode => { window.session.sessionMode = mode === 'plain' ? 'normal' : mode }, mode)
