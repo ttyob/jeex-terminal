@@ -4,6 +4,13 @@
 
 发布通道（自 2026-12-10 起）：服务端 `v*` 发布只提供 Docker 镜像与 Windows EXE，不再附带飞牛 `.fpk`；Android 客户端改用 `android-v*` 标签单独发布，APK 不再跟随服务端版本。下方历史版本保留发布当时的下载说明，其中 `.fpk` 与跟随服务端发布的 APK 已不再自动产出。完整规则见[发布流程](docs/release.md)。
 
+## v0.4.8
+
+- 修复终端 OSC 8 链接的悬停下划线范围：当 TUI 把中文标题和文件路径写在同一个链接标签里时，点击范围和鼠标悬停下划线现在都只覆盖实际路径，不再让中文标题触发链接。
+- 保留真实 URL 中文标签的整段点击行为和普通文件路径的拖选、点击行为；新增 Canvas 与 Windows DOM 悬停范围回归覆盖。
+- 本次仅更新服务端/Windows Web 终端；Android 客户端代码未变化，继续使用 `android-v0.4.27`。
+- Docker：`ghcr.io/ttyob/jeex-terminal:v0.4.8`（amd64 / arm64）；Windows：`jeex-terminal-windows-gui-amd64-v0.4.8.exe`。
+
 ## v0.4.7 / Android v0.4.27
 
 - 修复 Antigravity 单行消息被 bracketed paste 模式拒绝的问题：单行输入改为普通键入并提交，包含换行或制表符的文本仍使用安全粘贴模式。
