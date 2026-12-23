@@ -349,16 +349,18 @@ function canContinueVisualURL(raw: string, row: RowText, tokenEnd: number, colum
   return raw.length >= 24 && endColumn >= columns - 2;
 }
 
-function canContinueVisualFile(raw: string, row: RowText, tokenEnd: number, columns: number) {
+function canContinueVisualFile(raw: string, row: RowText, tokenEnd: number, columns: number, next: string) {
   const value = trimToken(raw, 0).value;
   const withoutQuery = value.split(/[?#]/, 1)[0] || "";
   if (imageExtension.test(withoutQuery) || htmlExtension.test(withoutQuery)) return false;
-  if (!value.includes("/")) return false;
+  if (!value.includes("/") || !/^[\p{L}\p{N}_.@%+-]/u.test(next) || /^\d+[.)]/.test(next)) return false;
   const endColumn = row.columns[Math.max(0, tokenEnd - 1)] ?? 0;
-  const lastSegment = value.slice(value.lastIndexOf("/") + 1);
-  // TUIs may wrap in the middle of an extension (`...nav.p` + `ng)`).
-  const partialExtension = /\.(?:[a-z\d]{0,11})$/i.test(lastSegment);
-  return partialExtension || /[\/_.-]$/.test(value) || endColumn >= columns - 2;
+  // Only join a split extension (nav.p + ng), never a separate filename.
+  if (/\.[a-z\d]+$/i.test(value)) {
+    const suffix = trimToken(next, 0).value;
+    return /^[a-z\d]+$/i.test(suffix) && (imageExtension.test(value + suffix) || htmlExtension.test(value + suffix));
+  }
+  return /[\/_.-]$/.test(value) || endColumn >= columns - 2;
 }
 
 function visualLinkKind(value: string, row: RowText, tokenEnd: number, columns: number): LinkKind | undefined {
@@ -392,10 +394,8 @@ function visualLinks(terminal: Terminal, requestedRow: number, handler: Terminal
       for (let nextRow = startRow + 1;
         nextRow < terminal.buffer.active.length && nextRow <= startRow + visualLinkSearchRows;
         nextRow++) {
-        if (!(
-          canContinueVisualURL(raw, currentRow, tokenEnd, terminal.cols) ||
-          canContinueVisualFile(raw, currentRow, tokenEnd, terminal.cols)
-        )) break;
+        // A closing delimiter or more text on this row ends the link.
+        if (currentRow.text.slice(tokenEnd).trim() || trimToken(raw, 0).end !== raw.length) break;
         // Native xterm wrapping is already handled by logicalRows(). This path
         // covers applications such as Codex that repaint a continuation line.
         if (terminal.buffer.active.getLine(nextRow)?.isWrapped) break;
@@ -403,6 +403,9 @@ function visualLinks(terminal: Terminal, requestedRow: number, handler: Terminal
         if (!next) break;
         const continuation = leadingToken(next);
         if (!continuation) break;
+        if (urlPrefix.test(initial.value)
+          ? !canContinueVisualURL(raw, currentRow, tokenEnd, terminal.cols)
+          : !canContinueVisualFile(raw, currentRow, tokenEnd, terminal.cols, continuation.raw)) break;
         const candidate = trimToken(continuation.raw, 0).value;
         if (!candidate || urlPrefix.test(candidate)) break;
         pieces.push({
@@ -419,13 +422,17 @@ function visualLinks(terminal: Terminal, requestedRow: number, handler: Terminal
       const token = trimToken(raw, 0);
       const target = terminalHyperlinkTarget(token.value);
       if (!target) continue;
-      const start = pointAt(pieces, token.start);
-      const end = pointAt(pieces, Math.max(token.start, token.end - 1));
+      // A single xterm range spanning rows also underlines padding and indentation.
+      const piece = pieces[requestedRow - startRow];
+      const offset = pieces.slice(0, requestedRow - startRow).reduce((sum, part) => sum + part.text.length, 0);
+      const first = Math.max(0, token.start - offset);
+      const last = Math.min(piece.text.length, token.end - offset) - 1;
+      if (last < first) continue;
       links.push({
         text: target.value,
         range: {
-          start: { x: start.x + 1, y: start.y + 1 },
-          end: { x: end.x + 1, y: end.y + 1 },
+          start: { x: piece.columns[first] + 1, y: requestedRow + 1 },
+          end: { x: piece.columns[last] + 1, y: requestedRow + 1 },
         },
         activate: (event, value) => {
           if (event.button !== 0 || terminal.hasSelection()) return;

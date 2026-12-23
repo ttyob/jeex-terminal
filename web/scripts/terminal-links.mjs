@@ -152,6 +152,40 @@ try {
     await page.locator('.terminal-link-dialog').waitFor({ state: 'hidden' })
   }
 
+  const ios = 'ios/Aurora/ServerViews.swift'
+  const android = 'android/app/src/main/java/com/aurora/emby/LaunchScreen.kt'
+  const harmony = 'harmony/entry/src/main/ets/components/ServerScreens.ets'
+  const shot = '.build/tmp/20261223-082514-mobile-server-card-designs/ios-server-manager-n1.png'
+  await paint([
+    `  • iOS (${ios})：已完成 + 实机截图验收通过 (${shot})，包含自定义图标。`,
+    `  • Android (${android})：已完成 + Kotlin 编译通过 (BUILD SUCCESSFUL)。`,
+    `  • 鸿蒙 (${harmony})：排版、投影，还有两处未补齐。`,
+    '     1. accent() 目前仍旧退回主题色 (this.p.primary)。',
+    '     2. 还没跑鸿蒙端编译验证。',
+  ].join('\r\n'), 180)
+  for (const [row, paths] of [[ios, shot], [android], [harmony], [], []].entries()) {
+    const links = await page.evaluate(line => window.links(line), row + 1)
+    assert.deepEqual(links.map(link => link.text), paths)
+    const moveTo = async column => {
+      const box = await page.locator('.terminal-canvas > .xterm .xterm-screen').boundingBox()
+      await page.mouse.move(box.x + (column + .5) * box.width / 180, box.y + (row + .5) * box.height / 24)
+      return page.evaluate(() => window.terminal._core.linkifier.currentLink?.link.range)
+    }
+    for (const link of links) {
+      const { start, end } = link.range
+      assert.equal(end.y, row + 1)
+      assert.equal(end.x - start.x + 1, link.text.length)
+      assert.deepEqual(await moveTo(start.x), link.range)
+      assert.equal(await moveTo(end.x), undefined)
+    }
+    assert.equal(await moveTo(paths.length ? 5 : 9), undefined)
+  }
+
+  await paint(`${ios}\r\nphoto.png\r\n${android}\r\n下一行说明`)
+  for (const [row, paths] of [[ios], ['photo.png'], [android], []].entries()) {
+    assert.deepEqual(await page.evaluate(async line => (await window.links(line)).map(link => link.text), row + 1), paths)
+  }
+
   const basic = 'https://example.com/login?token=regression-test'
   await paint(basic)
   await preview(basic, 10)
@@ -332,7 +366,8 @@ try {
   assert.deepEqual(firstWrappedLinks.map(link => link.text), [wrappedPath], 'a redraw-wrapped path must join its first fragment')
   assert.deepEqual(secondWrappedLinks.map(link => link.text), [wrappedPath], 'the continuation row must expose the same full path')
   assert.equal(firstWrappedLinks[0].range.start.y, 1)
-  assert.equal(firstWrappedLinks[0].range.end.y, 2)
+  assert.equal(firstWrappedLinks[0].range.end.y, 1)
+  assert.deepEqual(secondWrappedLinks[0].range, { start: { x: 1, y: 2 }, end: { x: 2, y: 2 } })
   await imagePreview(wrappedPath, 1, `/api/sftp/link-host/preview-image?path=${encodeURIComponent('/project/' + wrappedPath)}&session=link-test`, 1)
 
   const visibleRowLink = `• 设计图： ${embeddedPath}`

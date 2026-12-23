@@ -260,7 +260,9 @@ try {
     const link = links.find(item => item.text.startsWith('https://www.example.com/terminal-preview/'))
     assert.ok(link, `visual URL continuation must be clickable on row ${lineNumber}`)
     assert.equal(link.text, longURL)
-    assert.deepEqual(link.range, { start: { x: 4, y: 1 }, end: { x: 39, y: 2 } })
+    assert.deepEqual(link.range, lineNumber === 1
+      ? { start: { x: 4, y: 1 }, end: { x: 2 + firstURLPart.length, y: 1 } }
+      : { start: { x: 3, y: 2 }, end: { x: 39, y: 2 } })
     await page.evaluate(({ lineNumber, text }) => window.provideTerminalLinks(lineNumber).then(links => {
       links.find(link => link.text === text).activate()
     }), { lineNumber, text: longURL })
