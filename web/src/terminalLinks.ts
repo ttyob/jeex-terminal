@@ -21,6 +21,7 @@ type TerminalHyperlinkMatch = {
   sourceLength: number;
   embedded: boolean;
 };
+type LinkProviderInternals = { linkProviders: ILinkProvider[] };
 
 // OSC 8 carries its destination separately from the visible label. Only route
 // web URLs and files on the connected host; never navigate arbitrary schemes.
@@ -106,6 +107,60 @@ function linkRangeForMatch(
     }
   }
   return;
+}
+
+function linkRangeText(terminal: Terminal, range: IBufferRange) {
+  let text = "";
+  for (let y = range.start.y; y <= range.end.y; y++) {
+    const line = terminal.buffer.active.getLine(y - 1);
+    if (!line) return "";
+    const first = y === range.start.y ? range.start.x - 1 : 0;
+    const last = y === range.end.y ? range.end.x : terminal.cols;
+    for (let x = first; x < last; x++) {
+      const cell = line.getCell(x);
+      if (!cell || cell.getWidth() === 0) continue;
+      text += cell.getChars() || " ";
+    }
+    if (y < range.end.y) text += "\n";
+  }
+  return text;
+}
+
+// xterm's built-in OSC provider reports the whole visible label even when a
+// TUI puts a path inside that label. Its hover underline uses that provider
+// range directly, so narrowing only the click range leaves Chinese prose
+// underlined. Wrap the provider reply and make the native range match the
+// visible path as well.
+const patchedLinkProviders = new WeakMap<ILinkProvider, () => void>();
+
+export function installTerminalHyperlinkRangeGuard(terminal: Terminal): (() => void) | undefined {
+  const service = (terminal as unknown as {
+    _core?: { _linkProviderService?: LinkProviderInternals };
+  })._core?._linkProviderService;
+  const provider = service?.linkProviders?.[0];
+  if (!provider) return;
+  const existing = patchedLinkProviders.get(provider);
+  if (existing) return existing;
+
+  const original = provider.provideLinks.bind(provider);
+  const wrapped: ILinkProvider["provideLinks"] = (lineNumber, callback) => {
+    original(lineNumber, (links) => {
+      callback(links?.map((link) => {
+        const visible = linkRangeText(terminal, link.range);
+        const match = terminalHyperlinkMatch(visible);
+        if (!match?.embedded) return link;
+        const range = linkRangeForMatch(terminal, link.range, match);
+        return range ? { ...link, range } : link;
+      }));
+    });
+  };
+  provider.provideLinks = wrapped;
+  const dispose = () => {
+    if (provider.provideLinks === wrapped) provider.provideLinks = original;
+    patchedLinkProviders.delete(provider);
+  };
+  patchedLinkProviders.set(provider, dispose);
+  return dispose;
 }
 
 function eventCell(terminal: Terminal, event: MouseEvent) {

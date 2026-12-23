@@ -339,6 +339,41 @@ try {
   await paint(osc(visibleRowLink, visibleRowLink))
   await click(2)
   assert.equal(await page.locator('.image-preview-dialog:visible, .terminal-link-dialog:visible').count(), 0, 'a Chinese OSC label prefix must not activate its embedded file path')
+  const expectedRelativeRange = (await page.evaluate(() => window.links(1)))[0].range
+  const pathStart = await page.locator('.terminal-canvas > .xterm .xterm-screen').evaluate((element, text) => {
+    const terminal = window.terminal
+    const line = terminal.buffer.active.getLine(terminal.buffer.active.viewportY)
+    let value = ''
+    const columns = []
+    for (let column = 0; column < terminal.cols; column++) {
+      const cell = line?.getCell(column)
+      if (!cell || cell.getWidth() === 0) continue
+      const chars = cell.getChars() || ' '
+      for (let index = 0; index < chars.length; index++) {
+        columns.push(column)
+        value += chars[index]
+      }
+    }
+    const offset = value.indexOf(text)
+    const column = columns[offset]
+    const box = element.getBoundingClientRect()
+    return {
+      x: box.left + (column + .5) * box.width / terminal.cols,
+      y: box.top + .5 * box.height / terminal.rows,
+    }
+  }, embeddedPath)
+  const prefixStart = await page.locator('.terminal-canvas > .xterm .xterm-screen').evaluate(element => {
+    const terminal = window.terminal
+    const box = element.getBoundingClientRect()
+    return { x: box.left + .5 * box.width / terminal.cols, y: box.top + .5 * box.height / terminal.rows }
+  })
+  await page.mouse.move(prefixStart.x, prefixStart.y)
+  await page.waitForTimeout(50)
+  assert.equal(await page.evaluate(() => Boolean(window.terminal._core.linkifier.currentLink)), false, 'hovering the Chinese OSC prefix must not create a link')
+  await page.mouse.move(pathStart.x, pathStart.y)
+  await page.waitForTimeout(50)
+  const hoveredRange = await page.evaluate(() => window.terminal._core.linkifier.currentLink?.link.range)
+  assert.deepEqual(hoveredRange, expectedRelativeRange, 'OSC hover underline must use the visible path range')
   await imagePreview(embeddedPath, 13, `/api/sftp/link-host/preview-image?path=${encodeURIComponent('/project/' + embeddedPath)}&session=link-test`)
   console.log('Chinese prose, balanced delimiters, list bullets and redraw-wrapped file paths stay clickable')
 

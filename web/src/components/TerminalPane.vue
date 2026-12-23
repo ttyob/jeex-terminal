@@ -34,7 +34,7 @@ import { detectTuiScrollMetrics, type DetectedTuiScroll } from "../terminalAppSc
 import { terminalClipboardFiles, terminalFileReference, terminalUploadName } from "../terminalClipboard";
 import { handleTerminalKeyEvent, terminalNewlineInput } from "../terminalKeyboard";
 import { normalizeTerminalSelection, attachScrollingSelection } from "../terminalSelection";
-import { activateTerminalLinkAt, createTerminalLinkProvider, createTerminalHyperlinkHandler, type TerminalLinkKind } from "../terminalLinks";
+import { activateTerminalLinkAt, createTerminalLinkProvider, createTerminalHyperlinkHandler, installTerminalHyperlinkRangeGuard, type TerminalLinkKind } from "../terminalLinks";
 import { detectTerminalImagePanel } from "../terminalImagePreview";
 import ImagePreviewDialog from "./ImagePreviewDialog.vue";
 import TerminalResourceStrip from "./TerminalResourceStrip.vue";
@@ -106,6 +106,7 @@ const linkPreviewHost = computed(() => {
 const helloReceived = ref(false);
 let terminal: Terminal | undefined;
 let terminalHyperlinks: ReturnType<typeof createTerminalHyperlinkHandler> | undefined;
+let restoreTerminalHyperlinkRanges: (() => void) | undefined;
 let fit: FitAddon | undefined;
 let search: SearchAddon | undefined;
 let socket: WebSocket | undefined;
@@ -2803,6 +2804,7 @@ onMounted(() => {
   if (!nativeTerminalText) terminal.loadAddon(new CanvasAddon());
   terminal.loadAddon(search);
   terminal.open(container.value!);
+  restoreTerminalHyperlinkRanges = installTerminalHyperlinkRangeGuard(terminal);
   terminalLinkProvider = terminal.registerLinkProvider(
     createTerminalLinkProvider(terminal, activateTerminalLink),
   );
@@ -3076,6 +3078,8 @@ onBeforeUnmount(() => {
 	terminalTextarea?.removeEventListener("paste", handleTerminalPaste, true);
   terminalLinkProvider?.dispose();
   terminalLinkProvider = undefined;
+  restoreTerminalHyperlinkRanges?.();
+  restoreTerminalHyperlinkRanges = undefined;
   terminalHyperlinks = undefined;
 	socket?.close();
   terminal?.dispose();
