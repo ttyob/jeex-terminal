@@ -379,6 +379,8 @@ func (w *bridgeTailWriter) Write(data []byte) (int, error) {
 var bridgePasteMode = regexp.MustCompile("\\x1b\\[\\?([0-9;]+)([hl])")
 var ErrExternalInputRejected = errors.New("external input rejected")
 
+const aiPromptSubmitDelay = 80 * time.Millisecond
+
 func bridgePasteEnabled(raw []byte) bool {
 	enabled := false
 	for _, match := range bridgePasteMode.FindAllSubmatch(raw, -1) {
@@ -395,10 +397,21 @@ func bridgePasteEnabled(raw []byte) bool {
 // intact. On cancellation a pending SSH write may still finish; callers must
 // persist the uncertain result and never automatically resend it.
 func (s *Session) WriteExternal(ctx context.Context, data []byte) (int, error) {
-	if len(data) == 0 || len(data) > 64<<10 {
+	return s.writeExternalSequence(ctx, [][]byte{data}, bytes.HasPrefix(data, []byte("\x1b[200~")), 0)
+}
+
+func (s *Session) writeExternalSequence(ctx context.Context, parts [][]byte, requiresPaste bool, delay time.Duration) (int, error) {
+	total := 0
+	for _, part := range parts {
+		total += len(part)
+	}
+	if total == 0 || total > 64<<10 {
 		return 0, fmt.Errorf("%w: invalid input size", ErrExternalInputRejected)
 	}
-	data = bytes.Clone(data)
+	cloned := make([][]byte, len(parts))
+	for index, part := range parts {
+		cloned[index] = bytes.Clone(part)
+	}
 	type written struct {
 		n   int
 		err error
@@ -413,9 +426,8 @@ func (s *Session) WriteExternal(ctx context.Context, data []byte) (int, error) {
 		}
 		s.mu.RLock()
 		writer, closed := s.stdin, s.closed
-		multiline := bytes.HasPrefix(data, []byte("\x1b[200~"))
 		paste := true
-		if multiline {
+		if requiresPaste {
 			raw, _ := s.buffer.Bytes()
 			paste = bridgePasteEnabled(raw)
 		}
@@ -436,10 +448,7 @@ func (s *Session) WriteExternal(ctx context.Context, data []byte) (int, error) {
 			done <- written{err: err}
 			return
 		}
-		n, err := writer.Write(data)
-		if err == nil && n != len(data) {
-			err = io.ErrShortWrite
-		}
+		n, err := writeSequence(writer, cloned, delay)
 		s.recordInputActivity(n)
 		done <- written{n, err}
 	}()
@@ -449,4 +458,24 @@ func (s *Session) WriteExternal(ctx context.Context, data []byte) (int, error) {
 	case result := <-done:
 		return result.n, result.err
 	}
+}
+
+func writeSequence(writer io.Writer, parts [][]byte, delay time.Duration) (int, error) {
+	total := 0
+	for index, part := range parts {
+		n, err := writer.Write(part)
+		total += n
+		if err != nil {
+			return total, err
+		}
+		if n != len(part) {
+			return total, io.ErrShortWrite
+		}
+		if index < len(parts)-1 && delay > 0 {
+			// Once the prompt body is visible, finish the submit as one atomic
+			// interaction. Do not let a cancelled HTTP request strand text in the TUI.
+			time.Sleep(delay)
+		}
+	}
+	return total, nil
 }

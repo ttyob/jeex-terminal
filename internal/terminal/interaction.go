@@ -173,9 +173,9 @@ func aiPromptBytes(text string) ([]byte, bool, error) {
 		}
 	}
 	if paste {
-		return []byte("\x1b[200~" + text + "\x1b[201~\r"), true, nil
+		return []byte("\x1b[200~" + text + "\x1b[201~"), true, nil
 	}
-	return []byte(text + "\r"), false, nil
+	return []byte(text), false, nil
 }
 
 // WriteAIPrompt submits immediate conversation input without requiring a
@@ -183,11 +183,11 @@ func aiPromptBytes(text string) ([]byte, bool, error) {
 // not consistently enable that declaration, although ordinary typing remains
 // available in its composer.
 func (s *Session) WriteAIPrompt(ctx context.Context, text string) (int, error) {
-	data, _, err := aiPromptBytes(text)
+	data, paste, err := aiPromptBytes(text)
 	if err != nil {
 		return 0, err
 	}
-	return s.WriteExternal(ctx, data)
+	return s.writeExternalSequence(ctx, [][]byte{data, []byte("\r")}, paste, aiPromptSubmitDelay)
 }
 
 // WriteAIPromptObserved rechecks the foreground, screen and intervening user
@@ -197,9 +197,12 @@ func (s *Session) WriteAIPromptObserved(ctx context.Context, fingerprint, text s
 	if err != nil {
 		return 0, err
 	}
-	return s.writeObserved(ctx, fingerprint, paste, data, s.ObserveInteraction)
+	return s.writeObservedSequence(ctx, fingerprint, paste, [][]byte{data, []byte("\r")}, aiPromptSubmitDelay, s.ObserveInteraction)
 }
 func (s *Session) writeObserved(ctx context.Context, fingerprint string, requiresPaste bool, data []byte, observe func(context.Context) (InteractionObservation, error)) (int, error) {
+	return s.writeObservedSequence(ctx, fingerprint, requiresPaste, [][]byte{data}, 0, observe)
+}
+func (s *Session) writeObservedSequence(ctx context.Context, fingerprint string, requiresPaste bool, parts [][]byte, delay time.Duration, observe func(context.Context) (InteractionObservation, error)) (int, error) {
 	if len(fingerprint) != 64 {
 		return 0, ErrInteractionStale
 	}
@@ -244,10 +247,7 @@ func (s *Session) writeObserved(ctx context.Context, fingerprint string, require
 			done <- result{err: err}
 			return
 		}
-		n, err := writer.Write(data)
-		if err == nil && n != len(data) {
-			err = io.ErrShortWrite
-		}
+		n, err := writeSequence(writer, parts, delay)
 		s.recordInputActivity(n)
 		done <- result{n, err}
 	}()

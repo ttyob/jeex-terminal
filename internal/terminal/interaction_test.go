@@ -215,12 +215,12 @@ func TestQueuedAIPromptUsesObservedInputGuardAndNeverAddsShellControls(t *testin
 
 func TestAIPromptSingleLineDoesNotRequireBracketedPaste(t *testing.T) {
 	data, paste, err := aiPromptBytes("以前的排版是怎么样的")
-	if err != nil || paste || string(data) != "以前的排版是怎么样的\r" {
+	if err != nil || paste || string(data) != "以前的排版是怎么样的" {
 		t.Fatalf("single-line prompt: paste=%v data=%q err=%v", paste, data, err)
 	}
 	for _, text := range []string{"first\nsecond", "first\rsecond", "a\tb"} {
 		data, paste, err = aiPromptBytes(text)
-		if err != nil || !paste || string(data) != "\x1b[200~"+text+"\x1b[201~\r" {
+		if err != nil || !paste || string(data) != "\x1b[200~"+text+"\x1b[201~" {
 			t.Fatalf("paste prompt %q: paste=%v data=%q err=%v", text, paste, data, err)
 		}
 	}
@@ -239,7 +239,7 @@ func TestObservedAIPromptUsesPlainInputWhenPasteModeIsDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := s.writeObserved(context.Background(), initial.Fingerprint, paste, data, observe); err != nil || n != len("single line\r") {
+	if n, err := s.writeObservedSequence(context.Background(), initial.Fingerprint, paste, [][]byte{data, []byte("\r")}, aiPromptSubmitDelay, observe); err != nil || n != len("single line\r") {
 		t.Fatalf("plain prompt: n=%d err=%v", n, err)
 	}
 	if writer.String() != "single line\r" {
@@ -251,7 +251,7 @@ func TestObservedAIPromptUsesPlainInputWhenPasteModeIsDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.writeObserved(context.Background(), current.Fingerprint, paste, data, observe); !errors.Is(err, ErrInteractionTextUnavailable) || writer.Len() != before {
+	if _, err := s.writeObservedSequence(context.Background(), current.Fingerprint, paste, [][]byte{data, []byte("\r")}, aiPromptSubmitDelay, observe); !errors.Is(err, ErrInteractionTextUnavailable) || writer.Len() != before {
 		t.Fatalf("unsafe multiline prompt accepted: %v", err)
 	}
 }

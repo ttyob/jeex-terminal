@@ -14,6 +14,16 @@ import (
 type bridgeWriter struct{ bytes.Buffer }
 
 func (*bridgeWriter) Close() error { return nil }
+
+type recordingBridgeWriter struct {
+	writes [][]byte
+}
+
+func (*recordingBridgeWriter) Close() error { return nil }
+func (w *recordingBridgeWriter) Write(data []byte) (int, error) {
+	w.writes = append(w.writes, bytes.Clone(data))
+	return len(data), nil
+}
 func TestBridgeObservationAndSerializedInput(t *testing.T) {
 	writer := &bridgeWriter{}
 	s := &Session{buffer: newRingBuffer(1024), streamID: "stream", gridRows: 40, gridCols: 100, controller: "browser", stdin: writer}
@@ -143,5 +153,16 @@ func TestBridgeAIPromptSingleLineWritesWithoutPasteMode(t *testing.T) {
 	before := writer.Len()
 	if _, err := s.WriteAIPrompt(context.Background(), "first\nsecond"); !errors.Is(err, ErrExternalInputRejected) || writer.Len() != before {
 		t.Fatalf("multiline prompt accepted without paste mode: %v", err)
+	}
+}
+
+func TestBridgeAIPromptSubmitsEnterAsASeparateWrite(t *testing.T) {
+	writer := &recordingBridgeWriter{}
+	s := &Session{buffer: newRingBuffer(64), stdin: writer}
+	if n, err := s.WriteAIPrompt(context.Background(), "hello Codex"); err != nil || n != len("hello Codex\r") {
+		t.Fatalf("prompt: n=%d err=%v", n, err)
+	}
+	if len(writer.writes) != 2 || string(writer.writes[0]) != "hello Codex" || string(writer.writes[1]) != "\r" {
+		t.Fatalf("prompt must be written before a separate Enter: %#v", writer.writes)
 	}
 }
