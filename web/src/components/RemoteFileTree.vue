@@ -64,7 +64,7 @@ async function refresh() {
   const panel = (tree.value?.$el as HTMLElement | undefined)?.parentElement;
   const scroll = panel?.scrollTop || 0;
   const paths = [props.rootPath, ...[...loadedDirectories].filter(path => path !== props.rootPath && tree.value?.getNode(path)).sort((a, b) => a.length - b.length)];
-  const results = await Promise.allSettled(paths.map(path => files.list(path)));
+  const results = await Promise.allSettled(paths.map(path => files.list(path, undefined, { limit: 5000 })));
   if (disposed || request !== refreshRequest) return;
   error.value = "";
   results.forEach((result, index) => {
@@ -129,7 +129,7 @@ async function load(node: { level: number; data: RemoteFileEntry }, resolve: (en
   if (node.level === 0) { loading.value = true; error.value = ""; }
   try {
     const path = node.level === 0 ? props.rootPath : node.data.path;
-    const result = await files.list(path); loadedDirectories.add(path);
+    const result = await files.list(path, undefined, { limit: 5000 }); loadedDirectories.add(path);
     if (!disposed) resolve(result.entries.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name)));
   } catch (cause) { if (!disposed) { error.value = cause instanceof Error ? cause.message : "目录读取失败"; reject(); } }
   finally { if (node.level === 0) loading.value = false; }
@@ -225,7 +225,7 @@ async function moveEntries(entries: RemoteFileEntry[], directory: string) {
   if (!valid.length) return;
   try {
     await ElMessageBox.confirm(`将 ${valid.length > 1 ? `${valid.length} 个项目` : `“${valid[0]!.name}”`}移动到“${relativeRemotePath(props.rootPath, directory) || directory}”？`, "移动文件", { confirmButtonText: "移动", cancelButtonText: "取消", closeOnClickModal: false });
-    const names = new Set((await files.list(directory)).entries.map(item => item.name));
+    const names = new Set((await files.list(directory, undefined, { limit: 5000 })).entries.map(item => item.name));
     let completed = 0;
     for (const entry of valid) {
       const name = await availableFileName(entry.name, entry.directory, names); if (!name) continue;
@@ -241,7 +241,7 @@ async function moveEntries(entries: RemoteFileEntry[], directory: string) {
 async function pasteEntries(entries: RemoteFileEntry[], directory: string, cut: boolean) {
   closeMenu(); if (cut) { await moveEntries(entries, directory); return; }
   try {
-    const names = new Set((await files.list(directory)).entries.map(item => item.name));
+    const names = new Set((await files.list(directory, undefined, { limit: 5000 })).entries.map(item => item.name));
     const targets = topEntries(entries); let completed = 0;
     for (const entry of targets) {
       const name = await availableFileName(entry.name, entry.directory, names); if (!name) continue;
@@ -278,7 +278,7 @@ async function uploadFiles(selected: File[], directory: string) {
       if (relative.split('/').some(part => !part || validName(part) !== true)) throw new Error("文件路径无效");
       let destination = joinRemotePath(directory, relative); const parent = parentRemotePath(destination);
       if (parent !== directory && !createdDirectories.has(parent)) { await files.mkdir(parent); createdDirectories.add(parent); }
-      if (!directoryNames.has(parent)) directoryNames.set(parent, new Set((await files.list(parent)).entries.map(item => item.name)));
+      if (!directoryNames.has(parent)) directoryNames.set(parent, new Set((await files.list(parent, undefined, { limit: 5000 })).entries.map(item => item.name)));
       const names = directoryNames.get(parent)!; const name = await availableFileName(fileName(destination), false, names); if (!name) continue;
       destination = joinRemotePath(parent, name);
       if (uploadAbort.signal.aborted) break;

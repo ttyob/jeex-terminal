@@ -55,6 +55,14 @@ export interface RemoteTransferStatus {
   exists: boolean;
 }
 
+export interface RemoteFileList {
+  path: string;
+  entries: RemoteFileEntry[];
+  total: number;
+  limit: number;
+  truncated: boolean;
+}
+
 export function isRemoteFileMissing(error: unknown) {
   return error instanceof ApiError && error.status === 404 && error.body.code === "file_not_found";
 }
@@ -64,7 +72,10 @@ export function createRemoteFiles(hostID: string, sessionID: string) {
     return `/api/sftp/${encodeURIComponent(hostID)}/${operation}?${new URLSearchParams({ path, session: sessionID })}`;
   }
   return {
-    list: (path: string, signal?: AbortSignal) => api<{ path: string; entries: RemoteFileEntry[] }>(url("list", path), { signal }),
+    list: (path: string, signal?: AbortSignal, options: { limit?: number; directoriesOnly?: boolean } = {}) => {
+      const parameters = [options.limit ? `limit=${encodeURIComponent(String(options.limit))}` : "", options.directoriesOnly ? "directories=1" : ""].filter(Boolean).join("&");
+      return api<RemoteFileList>(`${url("list", path)}${parameters ? `&${parameters}` : ""}`, { signal });
+    },
     read: (path: string, allowOversize = false) => api<RemoteText>(`${url("text", path)}${allowOversize ? '&preview=1' : ''}`),
     info: (path: string) => api<DiffFileInfo>(`${url("text", path)}&mode=info`),
     versions: (paths: string[], sessionID: string, signal?: AbortSignal) => api<{ files: RemoteFileVersion[] }>(`/api/sftp/${encodeURIComponent(hostID)}/versions?session=${encodeURIComponent(sessionID)}`, { method: "POST", body: json({ paths }), signal }),

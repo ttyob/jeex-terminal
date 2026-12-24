@@ -143,7 +143,7 @@ async function load() {
   const problems: string[] = [];
   let names: string[] = [];
   try {
-    names = (await api.list(root)).entries.map(entry => entry.name);
+    names = (await api.list(root, undefined, { limit: 10000 })).entries.map(entry => entry.name);
   } catch (cause) {
     if (token !== loadToken) return;
     error.value = "无法读取仓库目录：" + errorText(cause);
@@ -170,7 +170,7 @@ async function load() {
     else problems.push(customPath + "：" + parsed.error);
   }
   try {
-    const directory = await api.list(root + "/.github/workflows");
+    const directory = await api.list(root + "/.github/workflows", undefined, { limit: 10000 });
     const entries = directory.entries
       .filter(entry => !entry.directory && /\.ya?ml$/i.test(entry.name))
       .slice(0, 12);

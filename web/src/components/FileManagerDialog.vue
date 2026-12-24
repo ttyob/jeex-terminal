@@ -31,6 +31,9 @@ function beforeClose(done: () => void) {
 const currentPath = ref("."), pathInput = ref("."), filter = ref("");
 const entries = ref<FileEntry[]>([]), selected = ref<string[]>([]), anchor = ref("");
 const showHidden = ref(false), loading = ref(false), busy = ref(false), error = ref("");
+const LIST_ENTRY_LIMIT = 10000, DIRECTORY_ENTRY_LIMIT = 5000, RENDER_BATCH_SIZE = 240;
+const renderLimit = ref(RENDER_BATCH_SIZE);
+const listingTotal = ref(0), listingLimit = ref(LIST_ENTRY_LIMIT), listingTruncated = ref(false);
 const history = ref<string[]>([]), historyIndex = ref(-1);
 const renaming = ref<{ path: string; error: string }>();
 const operationError = ref(""), transferProgress = ref("");
@@ -63,6 +66,7 @@ const shownEntries = computed(() => entries.value.filter(item => (showHidden.val
   const order = sortBy.value === "size" ? a.size - b.size : sortBy.value === "modifiedAt" ? a.modifiedAt.localeCompare(b.modifiedAt) : a.name.localeCompare(b.name, undefined, { numeric: true });
   return folders || (descending.value ? -order : order) || a.name.localeCompare(b.name);
 }));
+const renderedEntries = computed(() => shownEntries.value.slice(0, renderLimit.value));
 const selectedEntries = computed(() => shownEntries.value.filter(entry => selected.value.includes(entry.path)));
 const expandedPaths = computed(() => { const paths = ["/"]; let path = ""; for (const part of currentPath.value.split("/").filter(Boolean)) { path += "/" + part; paths.push(path); } return paths; });
 const selectedSize = computed(() => selectedEntries.value.reduce((sum, entry) => sum + (entry.directory ? 0 : entry.size), 0));
@@ -73,12 +77,20 @@ watch(() => props.modelValue, open => {
   menu.value = undefined;
   if (!open) { listController?.abort(); clipboard.value = undefined; stopArchivePolling(); return; }
   directoryCache.clear(); treeKey.value++; history.value = []; historyIndex.value = -1; filter.value = ""; selected.value = []; entries.value = []; error.value = "";
+  renderLimit.value = RENDER_BATCH_SIZE; listingTotal.value = 0; listingLimit.value = LIST_ENTRY_LIMIT; listingTruncated.value = false;
   currentPath.value = props.initialPath?.trim() || props.host?.initialDirectory || ".";
   pathInput.value = currentPath.value;
   void listFiles(currentPath.value);
   void restoreArchiveTasks();
 }, { immediate: true });
 watch(showHidden, () => { treeKey.value++; });
+watch([filter, showHidden, sortBy, descending], () => { renderLimit.value = RENDER_BATCH_SIZE; });
+function loadMoreEntries() { renderLimit.value = Math.min(shownEntries.value.length, renderLimit.value + RENDER_BATCH_SIZE); }
+async function revealEntry(entry: FileEntry) {
+  const index = shownEntries.value.findIndex(item => item.path === entry.path);
+  if (index >= renderLimit.value) renderLimit.value = Math.min(shownEntries.value.length, index + 1);
+  await nextTick();
+}
 function dismissMenu(event: Event) { if (!menuElement.value?.contains(event.target as Node)) menu.value = undefined; }
 function closeMenu() { menu.value = undefined; }
 function removeMenuListeners() { document.removeEventListener("pointerdown", dismissMenu, true); document.removeEventListener("wheel", dismissMenu, true); window.removeEventListener("resize", closeMenu); window.removeEventListener("blur", closeMenu); }
@@ -113,9 +125,13 @@ async function listFiles(next = currentPath.value, index?: number) {
   const scroll = sameDirectory ? list.value?.scrollTop || 0 : 0;
   loading.value = true; error.value = ""; menu.value = undefined;
   try {
-    const result = await files.value.list(next, controller.signal);
+    const result = await files.value.list(next, controller.signal, { limit: LIST_ENTRY_LIMIT });
     if (controller.signal.aborted) return;
     currentPath.value = result.path; pathInput.value = result.path; entries.value = result.entries;
+    listingTotal.value = result.total || result.entries.length;
+    listingLimit.value = result.limit || LIST_ENTRY_LIMIT;
+    listingTruncated.value = Boolean(result.truncated);
+    renderLimit.value = RENDER_BATCH_SIZE;
     directoryCache.set(result.path, result.entries);
     // Keep an open image preview bound to the refreshed stat data. This changes
     // its versioned URL immediately after an external same-name replacement.
@@ -143,7 +159,7 @@ async function loadDirectories(node: { level: number; data: FileEntry }, resolve
   if (!node.level) { resolve([synthetic("/")]); return; }
   try {
     const path = node.data.path;
-    const children = directoryCache.get(path) || (await files.value.list(path)).entries;
+    const children = directoryCache.get(path) || (await files.value.list(path, undefined, { limit: DIRECTORY_ENTRY_LIMIT, directoriesOnly: true })).entries;
     directoryCache.set(path, children);
     resolve(children.filter(entry => entry.directory && !entry.symlink && (showHidden.value || !entry.name.startsWith("."))).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })));
   } catch (cause) { reject(); report(cause); }
@@ -204,7 +220,7 @@ async function transfer(targets: FileEntry[], directory: string, copy: boolean, 
   if (targets.some(entry => entry.directory && withinRemotePath(entry.path, directory))) { ElMessage.warning("不能将文件夹放入自身或其子目录"); return; }
   const completed = new Set<string>();
   await mutate(async () => {
-    const destinationEntries = (await files.value.list(directory)).entries;
+    const destinationEntries = (await files.value.list(directory, undefined, { limit: LIST_ENTRY_LIMIT })).entries;
     const names = new Set(destinationEntries.map(entry => entry.name));
     for (const entry of targets) {
       if (!copy && parentRemotePath(entry.path) === directory) { completed.add(entry.path); continue; }
@@ -301,7 +317,7 @@ function listKey(event: KeyboardEvent) {
   else if ((event.altKey && event.key === "ArrowUp") || event.key === "Backspace") { event.preventDefault(); void listFiles(parentRemotePath(currentPath.value)); }
   else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault(); const index = shownEntries.value.findIndex(entry => entry.path === selected.value.at(-1)); const entry = shownEntries.value[Math.max(0, Math.min(shownEntries.value.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)))];
-    if (entry) { selected.value = [entry.path]; anchor.value = entry.path; void nextTick(() => list.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" })); }
+    if (entry) { selected.value = [entry.path]; anchor.value = entry.path; void revealEntry(entry).then(() => list.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" })); }
   } else if (event.key === "Escape") selected.value = [];
   else if ((event.shiftKey && event.key === "F10") || event.key === "ContextMenu") { event.preventDefault(); const rect = list.value?.getBoundingClientRect(); void openMenu(new MouseEvent("contextmenu", { clientX: (rect?.x || 0) + 80, clientY: (rect?.y || 0) + 60 }), selectedEntries.value[0]); }
 }
@@ -371,7 +387,7 @@ async function uploadOne(queueItem: TransferItem, signal: AbortSignal) {
   // The target is pinned on the first attempt so a retry resumes the same remote
   // file instead of creating a second "name (1)" copy next to the partial one.
   if (!queueItem.target) {
-    const names = new Set((await files.value.list(directory)).entries.map(item => item.name));
+    const names = new Set((await files.value.list(directory, undefined, { limit: LIST_ENTRY_LIMIT })).entries.map(item => item.name));
     const name = await availableFileName(file.name, false, names);
     if (!name) { queueItem.status = "已跳过"; return; }
     queueItem.name = name; queueItem.target = joinRemotePath(directory, name);
@@ -539,6 +555,7 @@ async function uploadFiles(selectedFiles: File[], directory = currentPath.value)
         <div role="separator" aria-label="调整文件夹栏宽度" aria-orientation="vertical" :aria-valuenow="sidebarWidth" :aria-valuemin="150" :aria-valuemax="360" tabindex="0" class="explorer-divider" @pointerdown="resize" @keydown.left.prevent="sidebarWidth = Math.max(150, sidebarWidth - 10)" @keydown.right.prevent="sidebarWidth = Math.min(360, sidebarWidth + 10)" @dblclick="sidebarWidth = 210" />
         <section class="explorer-files" aria-label="目录文件列表" :aria-busy="loading || busy">
           <div v-if="error" class="explorer-error" role="alert"><span>{{ error }}</span><button @click="listFiles(pathInput)">重试</button></div>
+          <div v-if="listingTruncated" class="explorer-limit" role="status">目录内容过多，已加载前 {{ entries.length }}<template v-if="listingTotal > entries.length"> / {{ listingTotal }}</template> 项。当前搜索仅覆盖已加载的项目。</div>
           <div class="explorer-columns" role="row">
             <button role="columnheader" :aria-sort="sortBy === 'name' ? descending ? 'descending' : 'ascending' : 'none'" @click="sort('name')">名称<ChevronDown v-if="sortBy === 'name'" :size="12" :class="{ reversed: descending }" /></button>
             <span role="columnheader" class="explorer-type">类型</span>
@@ -548,15 +565,16 @@ async function uploadFiles(selectedFiles: File[], directory = currentPath.value)
           </div>
           <div ref="list" role="listbox" aria-label="文件列表" aria-multiselectable="true" tabindex="0" class="explorer-file-list" :class="{ 'is-drop-target': dropPath === currentPath, 'is-loading': loading }" @contextmenu="openMenu($event)" @keydown="listKey" @click.self="selected = []" @dragover="allowDrop($event, currentPath)" @dragleave.self="dropPath = ''" @drop="drop($event, currentPath)">
             <div v-if="!shownEntries.length && !error" class="explorer-empty" @contextmenu="openMenu($event)"><component :is="filter ? Search : FileTypeIcon" v-bind="filter ? { size: 30 } : { directory: true, expanded: true, size: 30 }" /><strong>{{ loading ? '正在读取目录…' : filter ? '没有匹配的文件' : '此文件夹为空' }}</strong><span v-if="!loading">{{ filter ? '试试其他名称，或清除筛选' : '右键新建文件，或将文件拖到这里上传' }}</span><button v-if="filter" @click="filter = ''">清除筛选</button></div>
-            <div v-for="entry in shownEntries" :key="entry.path" class="explorer-file-row" role="option" :aria-label="entry.name" :aria-selected="selected.includes(entry.path)" :class="{ 'is-directory': entry.directory, 'is-file': !entry.directory, 'is-selected': selected.includes(entry.path), 'is-cut': clipboard?.cut && clipboard.entries.some(item => item.path === entry.path), 'is-drop-target': dropPath === entry.path, 'is-hidden': entry.name.startsWith('.') }" :draggable="!busy && !uploading && !renaming" @click="selectEntry(entry, $event); list?.focus()" @dblclick="activateEntry(entry)" @contextmenu="openMenu($event, entry)" @dragstart="startDrag($event, entry)" @dragend="dragged = []; dropPath = ''" @dragover="entry.directory && allowDrop($event, entry.path)" @dragleave="dropPath = ''" @drop="entry.directory ? drop($event, entry.path) : undefined">
+            <div v-for="entry in renderedEntries" :key="entry.path" class="explorer-file-row" role="option" :aria-label="entry.name" :aria-selected="selected.includes(entry.path)" :class="{ 'is-directory': entry.directory, 'is-file': !entry.directory, 'is-selected': selected.includes(entry.path), 'is-cut': clipboard?.cut && clipboard.entries.some(item => item.path === entry.path), 'is-drop-target': dropPath === entry.path, 'is-hidden': entry.name.startsWith('.') }" :draggable="!busy && !uploading && !renaming" @click="selectEntry(entry, $event); list?.focus()" @dblclick="activateEntry(entry)" @contextmenu="openMenu($event, entry)" @dragstart="startDrag($event, entry)" @dragend="dragged = []; dropPath = ''" @dragover="entry.directory && allowDrop($event, entry.path)" @dragleave="dropPath = ''" @drop="entry.directory ? drop($event, entry.path) : undefined">
               <span class="explorer-name" :title="entry.name"><FileTypeIcon :directory="entry.directory" :path="entry.path" :size="17" /><InlineFileRename v-if="renaming?.path === entry.path" :name="entry.name" :directory="entry.directory" :busy="busy" :error="renaming?.error" @confirm="finishRename(entry, $event)" @cancel="renaming = undefined; list?.focus({ preventScroll: true })" /><span v-else>{{ entry.name }}</span><small v-if="entry.symlink">↗</small></span>
               <span class="explorer-type">{{ typeLabel(entry) }}</span><span class="explorer-size">{{ entry.directory ? '—' : formatBytes(entry.size) }}</span><span class="explorer-date" :title="dateLabel(entry.modifiedAt)">{{ dateLabel(entry.modifiedAt) }}</span>
               <button class="explorer-row-menu" :aria-label="`${entry.name} 的操作`" title="更多操作" @pointerdown.stop @click.stop="openMenu($event, entry)" @dblclick.stop><MoreHorizontal :size="16" /></button>
             </div>
+            <button v-if="renderedEntries.length < shownEntries.length" class="explorer-load-more" @click="loadMoreEntries">继续显示 · 已显示 {{ renderedEntries.length }} / {{ shownEntries.length }}</button>
           </div>
         </section>
       </div>
-      <div class="explorer-status" role="status"><span>{{ filter ? `${shownEntries.length} / ${entries.filter(item => showHidden || !item.name.startsWith('.')).length}` : shownEntries.length }} 个项目<span v-if="selectedEntries.length"> · 已选择 {{ selectedEntries.length }} 项<span v-if="selectedSize">，{{ formatBytes(selectedSize) }}</span></span></span><span v-if="busy">正在处理…</span><span v-else-if="clipboard?.entries.length">已{{ clipboard.cut ? '剪切' : '复制' }} {{ clipboard.entries.length }} 项，选择目标目录后粘贴</span><span v-else class="explorer-status-hint">双击打开 · 右键操作 · 拖动移动</span></div>
+      <div class="explorer-status" role="status"><span>{{ filter ? `${shownEntries.length} / ${entries.filter(item => showHidden || !item.name.startsWith('.')).length}` : shownEntries.length }} 个项目<span v-if="renderedEntries.length < shownEntries.length"> · 当前显示 {{ renderedEntries.length }} 项</span><span v-if="listingTruncated"> · 已达 {{ listingLimit }} 项加载上限</span><span v-if="selectedEntries.length"> · 已选择 {{ selectedEntries.length }} 项<span v-if="selectedSize">，{{ formatBytes(selectedSize) }}</span></span></span><span v-if="busy">正在处理…</span><span v-else-if="clipboard?.entries.length">已{{ clipboard.cut ? '剪切' : '复制' }} {{ clipboard.entries.length }} 项，选择目标目录后粘贴</span><span v-else class="explorer-status-hint">双击打开 · 右键操作 · 拖动移动</span></div>
       <div v-if="uploadQueue.length" class="explorer-transfers"><div class="explorer-transfer-title"><span>文件传输 · {{ uploadQueue.filter(item => item.status === '完成').length }}/{{ uploadQueue.length }}</span><button v-if="uploading" @click="uploadAbort?.abort()">停止传输</button><button v-if="!uploading" aria-label="收起传输记录" @click="uploadQueue = []"><X :size="14" /></button></div><div class="explorer-transfer-items"><div v-for="(item, index) in uploadQueue" :key="index" class="explorer-transfer"><span :title="item.name">{{ item.name }}</span><el-progress :percentage="item.progress" :show-text="false" :stroke-width="3" :status="item.status === '失败' ? 'exception' : item.status === '完成' ? 'success' : undefined" /><small :title="item.error">{{ item.status }}</small><button v-if="!uploading && ['失败', '已停止'].includes(item.status)" :aria-label="`重试上传 ${item.name}`" :title="item.error || '从上次中断处继续上传'" @click="retryTransfer(item)">重试</button></div></div></div>
       <div v-if="archiveTasks.length" class="explorer-transfers">
         <div class="explorer-transfer-title">
@@ -631,6 +649,7 @@ async function uploadFiles(selectedFiles: File[], directory = currentPath.value)
 .explorer-columns .reversed { transform: rotate(180deg); }
 .explorer-file-list { flex: 1; overflow: auto; min-height: 0; outline: none; padding-bottom: 36px; position: relative; overscroll-behavior: contain; }
 .explorer-file-list:focus-visible { box-shadow: inset 0 0 0 1px var(--accent-border); }
+.explorer-load-more { width: calc(100% - 24px); margin: 10px 12px; min-height: 34px !important; border: 1px solid var(--line) !important; color: var(--accent) !important; background: var(--surface-2) !important; }
 .explorer-file-row { min-height: 34px; border: 1px solid transparent; border-width: 1px 0; user-select: none; cursor: default; }
 .explorer-file-row.is-directory { background: color-mix(in srgb, var(--icon-warm) 3%, transparent); }
 .explorer-file-row:hover { background: var(--surface-hover); }
@@ -655,6 +674,7 @@ async function uploadFiles(selectedFiles: File[], directory = currentPath.value)
 .explorer-status > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .explorer-error { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 5px 12px; background: var(--danger-soft); color: var(--danger); font-size: 12px; overflow-wrap: anywhere; }
 .explorer-error button { color: inherit; flex-shrink: 0; }
+.explorer-limit { padding: 6px 12px; border-bottom: 1px solid color-mix(in srgb, var(--icon-warm) 35%, var(--line)); background: color-mix(in srgb, var(--icon-warm) 8%, var(--surface)); color: var(--muted); font-size: 11px; line-height: 1.45; }
 .explorer-transfers { border-top: 1px solid var(--line); padding: 6px 12px; }
 .explorer-transfer-title { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted); }
 .explorer-transfer-items { max-height: 95px; overflow: auto; }

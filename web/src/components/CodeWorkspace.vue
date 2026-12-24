@@ -1669,7 +1669,7 @@ async function indexFiles(force = false) {
     while (queue.length && visited < 150 && indexedFiles.value.length < 5000 && !signal.aborted) {
       const batch = queue.splice(0, Math.min(4, 150 - visited)); visited += batch.length;
       indexProgress.value = { ...indexProgress.value, directories: visited, files: indexedFiles.value.length, mode: "正在扫描当前目录" };
-      const listings = await Promise.allSettled(batch.map(path => files.list(path, signal)));
+      const listings = await Promise.allSettled(batch.map(path => files.list(path, signal, { limit: 5000 })));
       for (const listing of listings) {
         if (signal.aborted) return;
         if (listing.status === "rejected") { indexError.value = "部分目录无法读取，搜索结果可能不完整"; continue; }

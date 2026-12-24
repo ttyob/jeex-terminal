@@ -10,7 +10,7 @@ watch(() => props.modelValue, open => { if (open) { selected.value = props.initi
 function disabled(entry: RemoteFileEntry) { return !!props.disabledPaths?.some(path => withinRemotePath(path, entry.path)); }
 async function load(node: { level: number; data: RemoteFileEntry }, resolve: (entries: RemoteFileEntry[]) => void, reject: () => void) {
   if (!node.level) { resolve([{ name: fileName(props.rootPath), path: props.rootPath, directory: true, symlink: false, size: 0, mode: '', modifiedAt: '' }]); return; }
-  try { const result = await files.list(node.data.path); resolve(result.entries.filter(entry => entry.directory && !entry.symlink).sort((a, b) => a.name.localeCompare(b.name))); }
+  try { const result = await files.list(node.data.path, undefined, { limit: 5000, directoriesOnly: true }); resolve(result.entries.filter(entry => entry.directory && !entry.symlink).sort((a, b) => a.name.localeCompare(b.name))); }
   catch (cause) { error.value = cause instanceof Error ? cause.message : '目录读取失败'; reject(); }
 }
 </script>

@@ -15,6 +15,7 @@ const fs = new Map(), requests = [], writes = [], errors = []
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jlp0AAAAASUVORK5CYII=', 'base64')
 function add(path,directory=false,content='') {fs.set(path,{name:path.split('/').at(-1),path,directory,symlink:false,size:Buffer.byteLength(content),mode:directory?'drwxr-xr-x':'-rw-r--r--',modifiedAt:'2026-11-27T02:30:00Z',content})}
 add('/',true);add('/project',true);add('/project/src',true);add('/project/docs',true);add('/project/readme.md',false,'# Remote project');add('/project/config.json',false,'{"version":1}');add('/project/.env',false,'SECRET=example');add('/project/src/app.ts',false,'export const value = 1;');add('/project/docs/guide.md',false,'# Guide');add('/project/image.png',false,'first image version')
+add('/huge',true);for(let i=0;i<10050;i++)add('/huge/item-'+String(i).padStart(5,'0')+'.txt',false,'x')
 let browser
 const shots=fileURLToPath(new URL('../../.tmp/file-manager/', import.meta.url));await mkdir(shots,{recursive:true})
 try {
@@ -29,7 +30,12 @@ try {
     assert.equal(url.searchParams.get('session'),'files-session')
     const input=request.method()==='POST'?request.postDataJSON():{}
     if(op==='preview-image'){if(!fs.has(path))throw Error('图片不存在');await route.fulfill({status:200,contentType:'image/png',body:pixel});return}
-    if(op==='list') {if(!fs.has(path))throw Error('目录不存在');body={path,entries:[...fs.values()].filter(item=>item.path!==path&&item.path.slice(0,item.path.lastIndexOf('/'))===(path==='/'?'':path)).map(({content,...item})=>item)}}
+    if(op==='list') {
+      if(!fs.has(path))throw Error('目录不存在')
+      const all=[...fs.values()].filter(item=>item.path!==path&&item.path.slice(0,item.path.lastIndexOf('/'))===(path==='/'?'':path)).filter(item=>url.searchParams.get('directories')!=='1'||item.directory)
+      const limit=Number(url.searchParams.get('limit'))||all.length
+      body={path,entries:all.slice(0,limit).map(({content,...item})=>item),total:all.length,limit,truncated:all.length>limit}
+    }
     else if(op==='mkdir'){assert(!fs.has(input.path));add(input.path,true);writes.push({op,...input})}
     else if(op==='upload'){const old=fs.get(path);const content=request.postDataBuffer()?.toString()||'';if(old&&!url.searchParams.get('offset'))throw Error('目标已存在');add(path,false,content);body={offset:content.length};writes.push({op,path,content})}
     else if(op==='transfer-status')body={exists:fs.has(path),size:fs.get(path)?.size||0}
@@ -89,6 +95,7 @@ try {
  for(let i=0;i<70;i++)add('/project/z-check-'+i+'.txt',false,'fixture');await dialog.getByRole('button',{name:'刷新',exact:true}).click();await row('z-check-50.txt').waitFor();await dialog.getByRole('textbox',{name:'搜索当前目录',exact:true}).fill('z-check');await row('z-check-50.txt').click();await list.evaluate(el=>el.scrollTop=300);const savedScroll=await list.evaluate(el=>el.scrollTop);await dialog.getByRole('button',{name:'刷新',exact:true}).click();await page.waitForFunction(()=>document.querySelector('.explorer-files')?.getAttribute('aria-busy')==='false');assert.equal(await dialog.getByRole('textbox',{name:'搜索当前目录',exact:true}).inputValue(),'z-check');assert.equal(await row('z-check-50.txt').getAttribute('aria-selected'),'true');assert(Math.abs(await list.evaluate(el=>el.scrollTop)-savedScroll)<2);await dialog.getByRole('button',{name:'清除筛选',exact:true}).click()
  // Current-folder path input navigates without changing the tree's meaning; failures retain the old list.
  await dialog.getByRole('textbox',{name:'目录路径',exact:true}).fill('/missing');await page.keyboard.press('Enter');await dialog.getByRole('alert').waitFor();await row('src').waitFor();await dialog.getByRole('button',{name:'刷新',exact:true}).click();await dialog.getByRole('alert').waitFor({state:'hidden'})
+ await dialog.getByRole('textbox',{name:'目录路径',exact:true}).fill('/huge');await page.keyboard.press('Enter');await row('item-00000.txt').waitFor();assert.equal(await list.getByRole('option').count(),240,'large directories must initially mount only one render batch');assert.equal(await dialog.locator('.explorer-limit').isVisible(),true);await dialog.getByRole('button',{name:/继续显示/}).click();assert.equal(await list.getByRole('option').count(),480,'load more must append one bounded render batch');await dialog.getByRole('textbox',{name:'目录路径',exact:true}).fill('/project');await page.keyboard.press('Enter');await row('src').waitFor()
  await page.setViewportSize({width:390,height:844});await dialog.getByRole('button',{name:'切换目录栏',exact:true}).click();await dialog.locator('.explorer-directories:visible').waitFor();await dialog.locator('.explorer-tree-entry[title="/project/docs"] > span').click();await row('README.md').waitFor();assert.equal(await dialog.locator('.explorer-directories:visible').count(),0)
  assert.equal(await dialog.evaluate(el=>el.scrollWidth>el.clientWidth),false);assert.equal(await dialog.locator('.explorer-toolbar').evaluate(el=>el.scrollWidth>el.clientWidth),false);await page.screenshot({path:shots+'mobile.png'})
  assert.deepEqual(errors,[]);assert(writes.some(item=>item.op==='rename')&&writes.some(item=>item.op==='copy')&&writes.some(item=>item.op==='delete')&&writes.some(item=>item.op==='upload'))

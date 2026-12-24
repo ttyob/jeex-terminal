@@ -25,6 +25,9 @@ import (
 
 const maxEditableTextSize = 2 << 20
 const maxPreviewImageSize = 32 << 20
+const defaultSFTPListLimit = 20000
+const maxSFTPListLimit = 20000
+const sftpListTimeout = 20 * time.Second
 
 // sftpUploadConcurrency is the number of in-flight SFTP write packets per
 // upload request. The protocol default writes one 32 KiB packet per round trip,
@@ -203,16 +206,69 @@ func (a *API) sftpList(w http.ResponseWriter, r *http.Request) {
 			dir = wd
 		}
 	}
-	entries, err := client.ReadDir(dir)
-	if err != nil {
-		writeError(w, 502, "sftp_list_failed", err.Error())
-		return
+	limit := requestedSFTPListLimit(r.URL.Query().Get("limit"))
+	directoriesOnly := r.URL.Query().Get("directories") == "1"
+	readCtx, cancel := context.WithTimeout(r.Context(), sftpListTimeout)
+	defer cancel()
+	entries, readErr := client.ReadDirContext(readCtx, dir)
+	truncated := false
+	if readErr != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		if errors.Is(readErr, context.DeadlineExceeded) && len(entries) == 0 {
+			writeError(w, http.StatusGatewayTimeout, "sftp_list_timeout", "目录读取超过 20 秒，请进入更具体的子目录后重试")
+			return
+		}
+		if !errors.Is(readErr, context.DeadlineExceeded) {
+			writeError(w, 502, "sftp_list_failed", readErr.Error())
+			return
+		}
+		// The SFTP client keeps entries received before cancellation. Returning
+		// this bounded prefix is more useful than leaving the browser waiting on
+		// an arbitrarily large directory indefinitely.
+		truncated = true
 	}
-	out := make([]map[string]any, 0, len(entries))
+	out, total := buildSFTPListEntries(dir, entries, limit, directoriesOnly)
+	if total > len(out) {
+		truncated = true
+	}
+	writeJSON(w, 200, map[string]any{"path": dir, "entries": out, "total": total, "limit": limit, "truncated": truncated})
+}
+
+func requestedSFTPListLimit(value string) int {
+	limit, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || limit <= 0 {
+		return defaultSFTPListLimit
+	}
+	if limit > maxSFTPListLimit {
+		return maxSFTPListLimit
+	}
+	return limit
+}
+
+func buildSFTPListEntries(dir string, entries []os.FileInfo, limit int, directoriesOnly bool) ([]map[string]any, int) {
+	if limit <= 0 || limit > maxSFTPListLimit {
+		limit = defaultSFTPListLimit
+	}
+	out := make([]map[string]any, 0, min(len(entries), limit))
+	total := 0
 	for _, entry := range entries {
-		out = append(out, map[string]any{"name": entry.Name(), "path": path.Join(dir, entry.Name()), "size": entry.Size(), "mode": entry.Mode().String(), "directory": entry.IsDir(), "symlink": entry.Mode()&os.ModeSymlink != 0, "modifiedAt": entry.ModTime()})
+		directory := entry.IsDir()
+		if directoriesOnly && !directory {
+			continue
+		}
+		total++
+		if len(out) >= limit {
+			continue
+		}
+		out = append(out, map[string]any{
+			"name": entry.Name(), "path": path.Join(dir, entry.Name()), "size": entry.Size(),
+			"mode": entry.Mode().String(), "directory": directory,
+			"symlink": entry.Mode()&os.ModeSymlink != 0, "modifiedAt": entry.ModTime(),
+		})
 	}
-	writeJSON(w, 200, map[string]any{"path": dir, "entries": out})
+	return out, total
 }
 
 func (a *API) resolveSessionWorkingDir(parentCtx context.Context, userID, sessionID string, sftpClient *sftp.Client) string {
