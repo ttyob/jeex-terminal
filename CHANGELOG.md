@@ -4,6 +4,13 @@
 
 发布通道（自 2026-12-10 起）：服务端 `v*` 发布只提供 Docker 镜像与 Windows EXE，不再附带飞牛 `.fpk`；Android 客户端改用 `android-v*` 标签单独发布，APK 不再跟随服务端版本。下方历史版本保留发布当时的下载说明，其中 `.fpk` 与跟随服务端发布的 APK 已不再自动产出。完整规则见[发布流程](docs/release.md)。
 
+## v0.4.12 / Android v0.4.28
+
+- Windows SSH 主机新增 Agent、Docker 管理和主机监控兼容：命令通过 PowerShell 执行，支持 Docker 容器、编排、镜像、网络、配置与监控，以及 Windows 进程、资源、OpenSSH 登录和活动会话。
+- 修复超大 SFTP 目录读取卡死：后端增加返回数量和读取超时保护，文件管理器首批加载 100 项，下滑接近底部时自动加载下一批 100 项。
+- 修复安卓客户端 Codex 消息只显示正文和换行却不提交的问题：服务端现在先写入正文，再单独写入 Enter，避免 TUI 将两者合并为粘贴内容。
+- 服务端可更新至 `ghcr.io/ttyob/jeex-terminal:0.4.12`（amd64 / arm64）；Windows 下载 `jeex-terminal-windows-gui-amd64-v0.4.12.exe`；Android 下载 `jeex-terminal-0.4.28-release.apk`。
+
 ## v0.4.11
 
 - 统一终端文件列表的标点识别规则。路径之间使用中英文逗号、顿号、分号等分隔时，即使没有空格，也能分别悬停和点击。
