@@ -31,7 +31,7 @@ function beforeClose(done: () => void) {
 const currentPath = ref("."), pathInput = ref("."), filter = ref("");
 const entries = ref<FileEntry[]>([]), selected = ref<string[]>([]), anchor = ref("");
 const showHidden = ref(false), loading = ref(false), busy = ref(false), error = ref("");
-const LIST_ENTRY_LIMIT = 10000, DIRECTORY_ENTRY_LIMIT = 5000, RENDER_BATCH_SIZE = 240;
+const LIST_ENTRY_LIMIT = 10000, DIRECTORY_ENTRY_LIMIT = 5000, RENDER_BATCH_SIZE = 100;
 const renderLimit = ref(RENDER_BATCH_SIZE);
 const listingTotal = ref(0), listingLimit = ref(LIST_ENTRY_LIMIT), listingTruncated = ref(false);
 const history = ref<string[]>([]), historyIndex = ref(-1);
@@ -86,6 +86,10 @@ watch(() => props.modelValue, open => {
 watch(showHidden, () => { treeKey.value++; });
 watch([filter, showHidden, sortBy, descending], () => { renderLimit.value = RENDER_BATCH_SIZE; });
 function loadMoreEntries() { renderLimit.value = Math.min(shownEntries.value.length, renderLimit.value + RENDER_BATCH_SIZE); }
+function autoLoadEntries(event: Event) {
+  const element = event.currentTarget as HTMLElement;
+  if (element.scrollTop + element.clientHeight >= element.scrollHeight - 160) loadMoreEntries();
+}
 async function revealEntry(entry: FileEntry) {
   const index = shownEntries.value.findIndex(item => item.path === entry.path);
   if (index >= renderLimit.value) renderLimit.value = Math.min(shownEntries.value.length, index + 1);
@@ -563,14 +567,14 @@ async function uploadFiles(selectedFiles: File[], directory = currentPath.value)
             <button role="columnheader" :aria-sort="sortBy === 'modifiedAt' ? descending ? 'descending' : 'ascending' : 'none'" class="explorer-date" @click="sort('modifiedAt')">修改时间<ChevronDown v-if="sortBy === 'modifiedAt'" :size="12" :class="{ reversed: descending }" /></button>
             <span />
           </div>
-          <div ref="list" role="listbox" aria-label="文件列表" aria-multiselectable="true" tabindex="0" class="explorer-file-list" :class="{ 'is-drop-target': dropPath === currentPath, 'is-loading': loading }" @contextmenu="openMenu($event)" @keydown="listKey" @click.self="selected = []" @dragover="allowDrop($event, currentPath)" @dragleave.self="dropPath = ''" @drop="drop($event, currentPath)">
+          <div ref="list" role="listbox" aria-label="文件列表" aria-multiselectable="true" tabindex="0" class="explorer-file-list" :class="{ 'is-drop-target': dropPath === currentPath, 'is-loading': loading }" @scroll.passive="autoLoadEntries" @contextmenu="openMenu($event)" @keydown="listKey" @click.self="selected = []" @dragover="allowDrop($event, currentPath)" @dragleave.self="dropPath = ''" @drop="drop($event, currentPath)">
             <div v-if="!shownEntries.length && !error" class="explorer-empty" @contextmenu="openMenu($event)"><component :is="filter ? Search : FileTypeIcon" v-bind="filter ? { size: 30 } : { directory: true, expanded: true, size: 30 }" /><strong>{{ loading ? '正在读取目录…' : filter ? '没有匹配的文件' : '此文件夹为空' }}</strong><span v-if="!loading">{{ filter ? '试试其他名称，或清除筛选' : '右键新建文件，或将文件拖到这里上传' }}</span><button v-if="filter" @click="filter = ''">清除筛选</button></div>
             <div v-for="entry in renderedEntries" :key="entry.path" class="explorer-file-row" role="option" :aria-label="entry.name" :aria-selected="selected.includes(entry.path)" :class="{ 'is-directory': entry.directory, 'is-file': !entry.directory, 'is-selected': selected.includes(entry.path), 'is-cut': clipboard?.cut && clipboard.entries.some(item => item.path === entry.path), 'is-drop-target': dropPath === entry.path, 'is-hidden': entry.name.startsWith('.') }" :draggable="!busy && !uploading && !renaming" @click="selectEntry(entry, $event); list?.focus()" @dblclick="activateEntry(entry)" @contextmenu="openMenu($event, entry)" @dragstart="startDrag($event, entry)" @dragend="dragged = []; dropPath = ''" @dragover="entry.directory && allowDrop($event, entry.path)" @dragleave="dropPath = ''" @drop="entry.directory ? drop($event, entry.path) : undefined">
               <span class="explorer-name" :title="entry.name"><FileTypeIcon :directory="entry.directory" :path="entry.path" :size="17" /><InlineFileRename v-if="renaming?.path === entry.path" :name="entry.name" :directory="entry.directory" :busy="busy" :error="renaming?.error" @confirm="finishRename(entry, $event)" @cancel="renaming = undefined; list?.focus({ preventScroll: true })" /><span v-else>{{ entry.name }}</span><small v-if="entry.symlink">↗</small></span>
               <span class="explorer-type">{{ typeLabel(entry) }}</span><span class="explorer-size">{{ entry.directory ? '—' : formatBytes(entry.size) }}</span><span class="explorer-date" :title="dateLabel(entry.modifiedAt)">{{ dateLabel(entry.modifiedAt) }}</span>
               <button class="explorer-row-menu" :aria-label="`${entry.name} 的操作`" title="更多操作" @pointerdown.stop @click.stop="openMenu($event, entry)" @dblclick.stop><MoreHorizontal :size="16" /></button>
             </div>
-            <button v-if="renderedEntries.length < shownEntries.length" class="explorer-load-more" @click="loadMoreEntries">继续显示 · 已显示 {{ renderedEntries.length }} / {{ shownEntries.length }}</button>
+            <div v-if="renderedEntries.length < shownEntries.length" class="explorer-load-more" role="status">继续下滑自动加载 · 已显示 {{ renderedEntries.length }} / {{ shownEntries.length }}</div>
           </div>
         </section>
       </div>
@@ -649,7 +653,7 @@ async function uploadFiles(selectedFiles: File[], directory = currentPath.value)
 .explorer-columns .reversed { transform: rotate(180deg); }
 .explorer-file-list { flex: 1; overflow: auto; min-height: 0; outline: none; padding-bottom: 36px; position: relative; overscroll-behavior: contain; }
 .explorer-file-list:focus-visible { box-shadow: inset 0 0 0 1px var(--accent-border); }
-.explorer-load-more { width: calc(100% - 24px); margin: 10px 12px; min-height: 34px !important; border: 1px solid var(--line) !important; color: var(--accent) !important; background: var(--surface-2) !important; }
+.explorer-load-more { display: flex; align-items: center; justify-content: center; width: calc(100% - 24px); min-height: 34px; margin: 10px 12px; border: 1px solid var(--line); border-radius: 3px; color: var(--muted); background: var(--surface-2); font-size: 11px; }
 .explorer-file-row { min-height: 34px; border: 1px solid transparent; border-width: 1px 0; user-select: none; cursor: default; }
 .explorer-file-row.is-directory { background: color-mix(in srgb, var(--icon-warm) 3%, transparent); }
 .explorer-file-row:hover { background: var(--surface-hover); }
