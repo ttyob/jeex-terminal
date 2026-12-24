@@ -69,10 +69,15 @@ func (a *API) agentTerminateSSHSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_ssh_session", "SSH 会话参数无效")
 		return
 	}
-	command := fmt.Sprintf(
-		"pid=%s; tty=%s; user=%s; actual_tty=$(ps -p \"$pid\" -o tty= 2>/dev/null | tr -d '[:space:]'); actual_user=$(ps -p \"$pid\" -o user= 2>/dev/null | tr -d '[:space:]'); if [ \"$actual_tty\" != \"$tty\" ] || [ \"$actual_user\" != \"$user\" ]; then printf '目标 SSH 会话已变化或不存在\\n' >&2; exit 1; fi; kill -TERM \"$pid\"",
-		shellQuote(strconv.Itoa(input.PID)), shellQuote(input.Terminal), shellQuote(input.User),
-	)
+	command := ""
+	if a.agents.Status(currentUser(r).ID, chi.URLParam(r, "id")).OS == "windows" {
+		command = windowsSSHSessionTerminateCommand(input.PID, input.User)
+	} else {
+		command = fmt.Sprintf(
+			"pid=%s; tty=%s; user=%s; actual_tty=$(ps -p \"$pid\" -o tty= 2>/dev/null | tr -d '[:space:]'); actual_user=$(ps -p \"$pid\" -o user= 2>/dev/null | tr -d '[:space:]'); if [ \"$actual_tty\" != \"$tty\" ] || [ \"$actual_user\" != \"$user\" ]; then printf '目标 SSH 会话已变化或不存在\\n' >&2; exit 1; fi; kill -TERM \"$pid\"",
+			shellQuote(strconv.Itoa(input.PID)), shellQuote(input.Terminal), shellQuote(input.User),
+		)
+	}
 	a.runSSHSessionAction(w, r, command)
 }
 
@@ -88,7 +93,11 @@ func (a *API) agentBanSSHAddress(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_ssh_address", "SSH 来源 IP 无效")
 		return
 	}
-	a.runSSHSessionAction(w, r, sshAddressFirewallCommand(address, true))
+	command := sshAddressFirewallCommand(address, true)
+	if a.agents.Status(currentUser(r).ID, chi.URLParam(r, "id")).OS == "windows" {
+		command = windowsSSHAddressFirewallCommand(address, true)
+	}
+	a.runSSHSessionAction(w, r, command)
 }
 
 func (a *API) agentUnbanSSHAddress(w http.ResponseWriter, r *http.Request) {
@@ -103,7 +112,38 @@ func (a *API) agentUnbanSSHAddress(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_ssh_address", "SSH 来源 IP 无效")
 		return
 	}
-	a.runSSHSessionAction(w, r, sshAddressFirewallCommand(address, false))
+	command := sshAddressFirewallCommand(address, false)
+	if a.agents.Status(currentUser(r).ID, chi.URLParam(r, "id")).OS == "windows" {
+		command = windowsSSHAddressFirewallCommand(address, false)
+	}
+	a.runSSHSessionAction(w, r, command)
+}
+
+func powerShellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+}
+
+func windowsSSHSessionTerminateCommand(pid int, user string) string {
+	return fmt.Sprintf(`$target=Get-CimInstance Win32_Process -Filter "ProcessId=%d" -ErrorAction Stop
+if (-not $target) { throw '目标 SSH 会话已变化或不存在' }
+try {
+  $owner=Invoke-CimMethod -InputObject $target -MethodName GetOwner -ErrorAction Stop
+  if ($owner.ReturnValue -eq 0 -and $owner.User) {
+    $expected=%s
+    if ($owner.User -ne $expected) { throw '目标 SSH 会话用户已变化' }
+  }
+} catch [System.Management.Automation.MethodInvocationException] {}
+Stop-Process -Id $target.ProcessId -Force -ErrorAction Stop`, pid, powerShellQuote(user))
+}
+
+func windowsSSHAddressFirewallCommand(address net.IP, block bool) string {
+	name := powerShellQuote("Jeex Terminal monitor - " + address.String())
+	if block {
+		return fmt.Sprintf(`$name=%s
+Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName $name -Direction Inbound -Action Block -RemoteAddress %s -Profile Any | Out-Null`, name, powerShellQuote(address.String()))
+	}
+	return fmt.Sprintf(`Get-NetFirewallRule -DisplayName %s -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction Stop`, name)
 }
 
 func sshAddressFirewallCommand(address net.IP, block bool) string {
@@ -439,6 +479,11 @@ func (a *API) runAgentWSCommand(ctx context.Context, userID, hostID string, inpu
 
 func (a *API) agentChatContext(ctx context.Context, userID, hostID string, status agent.Status, input agentChatInput) (string, agent.ChatOptions, agentChatContextSummary) {
 	hostContext := fmt.Sprintf("hostname=%s os=%s arch=%s kernel=%s", status.Hostname, status.OS, status.Arch, status.Kernel)
+	if status.OS == "windows" {
+		hostContext += " commandShell=Windows PowerShell; use PowerShell syntax and Windows paths for run_ssh_command"
+	} else if status.OS != "" {
+		hostContext += " commandShell=POSIX shell; use POSIX syntax for run_ssh_command"
+	}
 	summary := agentChatContextSummary{}
 	if sessionID := strings.TrimSpace(input.SessionID); sessionID != "" {
 		if live, err := a.terminals.Get(userID, sessionID); err == nil && live.Meta().HostID == hostID {

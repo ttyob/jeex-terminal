@@ -25,6 +25,8 @@ import {
   parseMonitorCounters,
   parseSSHMonitor,
   sshMonitorCommand,
+  windowsMonitorCountersCommand,
+  windowsSSHMonitorCommand,
   type MonitorCounters,
   type SSHMonitor,
 } from "../hostMonitor";
@@ -64,6 +66,7 @@ const sshActionKey = ref("");
 let refreshTimer: number | undefined;
 
 const connected = computed(() => status.value?.state === "connected");
+const windowsHost = computed(() => status.value?.os === "windows" || props.host?.platform === "windows");
 const filteredProcesses = computed(() => {
   const query = processSearch.value.trim().toLowerCase();
   if (!query) return processes.value;
@@ -172,11 +175,12 @@ async function refresh(showMessage = false) {
     await ensureConnected();
     const requests: Promise<unknown>[] = [
       api<AgentSnapshot>(`/api/hosts/${props.host.id}/agent/snapshot`),
-      command(monitorCountersCommand),
+      command(windowsHost.value ? windowsMonitorCountersCommand : monitorCountersCommand),
     ];
     if (activeTab.value === "processes")
       requests.push(api<AgentProcess[]>(`/api/hosts/${props.host.id}/agent/processes`));
-    if (activeTab.value === "ssh") requests.push(command(sshMonitorCommand));
+    if (activeTab.value === "ssh")
+      requests.push(command(windowsHost.value ? windowsSSHMonitorCommand : sshMonitorCommand));
     const results = await Promise.all(requests);
     const nextSnapshot = results[0] as AgentSnapshot;
     const nextCounters = parseMonitorCounters(results[1] as string);

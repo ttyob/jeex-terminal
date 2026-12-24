@@ -1,9 +1,13 @@
 package api
 
-import "testing"
+import (
+	"net"
+	"strings"
+	"testing"
+)
 
 func TestInteractiveShell(t *testing.T) {
-	for _, value := range []string{"bash", "/bin/zsh", "-fish", `C:\\Program Files\\PowerShell\\pwsh.exe`} {
+	for _, value := range []string{"bash", "/bin/zsh", "-fish", `C:\\Program Files\\PowerShell\\pwsh.exe`, "cmd.exe"} {
 		if !interactiveShell(value) {
 			t.Fatalf("interactiveShell(%q)=false", value)
 		}
@@ -12,6 +16,26 @@ func TestInteractiveShell(t *testing.T) {
 		if interactiveShell(value) {
 			t.Fatalf("interactiveShell(%q)=true", value)
 		}
+	}
+}
+
+func TestWindowsSessionAgentScriptFramesPowerShellCommand(t *testing.T) {
+	script := windowsSessionAgentScript("Get-Process | Select-Object -First 1", "__BEGIN__", "__END__", "__DONE__")
+	for _, value := range []string{"__BEGIN__", "__END__", "__DONE__", "Get-Process", "$LASTEXITCODE"} {
+		if !strings.Contains(script, value) {
+			t.Fatalf("Windows session script missing %q: %s", value, script)
+		}
+	}
+}
+
+func TestWindowsSSHManagementCommands(t *testing.T) {
+	terminate := windowsSSHSessionTerminateCommand(42, "developer")
+	if !strings.Contains(terminate, "Stop-Process") || !strings.Contains(terminate, "GetOwner") {
+		t.Fatalf("unexpected Windows terminate command: %s", terminate)
+	}
+	block := windowsSSHAddressFirewallCommand(net.ParseIP("192.0.2.10"), true)
+	if !strings.Contains(block, "New-NetFirewallRule") || !strings.Contains(block, "192.0.2.10") {
+		t.Fatalf("unexpected Windows firewall block command: %s", block)
 	}
 }
 

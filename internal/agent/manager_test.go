@@ -31,6 +31,9 @@ func TestNormalizeRemoteSystem(t *testing.T) {
 	if normalizeOS("Darwin") != "macos" || normalizeArch("aarch64") != "arm64" {
 		t.Fatal("remote system normalization failed")
 	}
+	if normalizeOS("MINGW64_NT-10.0") != "windows" || normalizeOS("CYGWIN_NT-10.0") != "windows" {
+		t.Fatal("Windows compatibility shells were not normalized")
+	}
 }
 
 func TestDockerLoginCommand(t *testing.T) {

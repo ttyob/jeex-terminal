@@ -1,5 +1,6 @@
 export type MonitorCounters = {
   collectedAt: number;
+  cpuPercent?: number;
   cpuTotal: number;
   cpuIdle: number;
   cpuCores: number;
@@ -113,6 +114,36 @@ fi
 printf '__LOGS__\n'
 printf '%s\n' "$logs"`;
 
+export const windowsMonitorCountersCommand = `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8
+$tab=[char]9
+$cores=$env:NUMBER_OF_PROCESSORS
+if (-not $cores) { $cores=[Environment]::ProcessorCount }
+$cpu=0.0
+try { $cpu=[double](Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average } catch {}
+$received=0
+$sent=0
+try {
+  $stats=Get-NetAdapterStatistics
+  $received=[uint64](($stats | Measure-Object -Property ReceivedBytes -Sum).Sum)
+  $sent=[uint64](($stats | Measure-Object -Property SentBytes -Sum).Sum)
+} catch {}
+[Console]::WriteLine('cores' + $tab + $cores)
+[Console]::WriteLine('cpu' + $tab + $cpu.ToString('0.00',[Globalization.CultureInfo]::InvariantCulture))
+[Console]::WriteLine('network' + $tab + $received + $tab + $sent)`;
+
+export const windowsSSHMonitorCommand = `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8
+$tab=[char]9
+[Console]::WriteLine('__SOURCE__' + $tab + 'OpenSSH/Operational')
+try {
+  Get-WinEvent -FilterHashtable @{ LogName='OpenSSH/Operational'; StartTime=(Get-Date).AddHours(-24) } -ErrorAction Stop |
+    Select-Object -First 1000 | ForEach-Object {
+      $message=($_.Message -replace '\r?\n',' ')
+      $stamp=[DateTimeOffset]$_.TimeCreated
+      [Console]::WriteLine($stamp.ToUnixTimeSeconds().ToString() + '.000 ' + $message)
+    }
+} catch {}
+[Console]::WriteLine('__ACTIVE__')`;
+
 export function parseMonitorCounters(output: string, collectedAt = Date.now()): MonitorCounters {
   const values = new Map<string, string[]>();
   for (const line of output.split(/\r?\n/)) {
@@ -123,8 +154,10 @@ export function parseMonitorCounters(output: string, collectedAt = Date.now()): 
     const parsed = Number(values.get(key)?.[index] || 0);
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
   };
+  const cpuFields = values.get("cpu") || [];
   return {
     collectedAt,
+    cpuPercent: cpuFields.length === 1 ? number("cpu") : undefined,
     cpuCores: number("cores"),
     cpuTotal: number("cpu"),
     cpuIdle: number("cpu", 1),
@@ -134,16 +167,25 @@ export function parseMonitorCounters(output: string, collectedAt = Date.now()): 
 }
 
 export function deriveCounterRates(previous: MonitorCounters | undefined, current: MonitorCounters) {
-  if (!previous) return { cpuPercent: 0, receivedPerSecond: 0, sentPerSecond: 0 };
-  const elapsed = Math.max(0, (current.collectedAt - previous.collectedAt) / 1000);
+  const elapsed = previous ? Math.max(0, (current.collectedAt - previous.collectedAt) / 1000) : 0;
+  const rate = (next: number, before: number) => elapsed > 0 && next >= before ? (next - before) / elapsed : 0;
+  const receivedPerSecond = previous ? rate(current.receivedBytes, previous.receivedBytes) : 0;
+  const sentPerSecond = previous ? rate(current.sentBytes, previous.sentBytes) : 0;
+  if (Number.isFinite(current.cpuPercent)) {
+    return {
+      cpuPercent: Math.max(0, Math.min(100, current.cpuPercent || 0)),
+      receivedPerSecond,
+      sentPerSecond,
+    };
+  }
+  if (!previous) return { cpuPercent: 0, receivedPerSecond, sentPerSecond };
   const cpuTotal = current.cpuTotal - previous.cpuTotal;
   const cpuIdle = current.cpuIdle - previous.cpuIdle;
   const cpuPercent = cpuTotal > 0 ? ((cpuTotal - Math.max(0, cpuIdle)) / cpuTotal) * 100 : 0;
-  const rate = (next: number, before: number) => elapsed > 0 && next >= before ? (next - before) / elapsed : 0;
   return {
     cpuPercent: Math.max(0, Math.min(100, cpuPercent)),
-    receivedPerSecond: rate(current.receivedBytes, previous.receivedBytes),
-    sentPerSecond: rate(current.sentBytes, previous.sentBytes),
+    receivedPerSecond,
+    sentPerSecond,
   };
 }
 

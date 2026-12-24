@@ -161,20 +161,37 @@ func (m *Manager) Connect(ctx context.Context, userID, hostID string) (Status, e
 	m.statuses[key] = Status{HostID: hostID, State: "connecting", Backend: "velin"}
 	m.mu.Unlock()
 
-	client, _, err := m.terminals.DialSaved(ctx, userID, hostID)
+	client, host, err := m.terminals.DialSaved(ctx, userID, hostID)
 	if err != nil {
 		return m.setError(userID, hostID, err), err
 	}
-	output, err := runSSHCommand(ctx, client, probeCommand)
+	windows := isWindowsSSHHost(client, host.Platform)
+	probe := probeCommand
+	if windows {
+		probe = powerShellCommand(windowsProbeScript)
+	}
+	output, err := runSSHCommand(ctx, client, probe)
+	if err != nil && !windows {
+		// Some Windows SSH servers use a vendor-specific identification string.
+		// Fall back to the PowerShell probe before treating the host as failed.
+		output, err = runSSHCommand(ctx, client, powerShellCommand(windowsProbeScript))
+		if err == nil {
+			windows = true
+		}
+	}
 	if err != nil {
 		client.Close()
 		return m.setError(userID, hostID, fmt.Errorf("probe SSH host: %w", err)), err
 	}
 	values := parseKeyValues(output)
+	operatingSystem := normalizeOS(values["system"])
+	if windows {
+		operatingSystem = "windows"
+	}
 	now := time.Now().UTC()
 	status := Status{
 		HostID: hostID, State: "connected", Backend: "velin",
-		Hostname: values["hostname"], OS: normalizeOS(values["system"]), Arch: normalizeArch(values["arch"]), Kernel: values["kernel"],
+		Hostname: values["hostname"], OS: operatingSystem, Arch: normalizeArch(values["arch"]), Kernel: values["kernel"],
 		ConnectedAt: &now, LastSeenAt: &now,
 	}
 	status = m.withAI(status)
@@ -197,7 +214,11 @@ func (m *Manager) Snapshot(ctx context.Context, userID, hostID string) (Snapshot
 	if err != nil {
 		return Snapshot{}, err
 	}
-	output, err := conn.run(ctx, snapshotCommand)
+	command := snapshotCommand
+	if conn.os == "windows" {
+		command = windowsSnapshotScript
+	}
+	output, err := conn.run(ctx, command)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("collect system snapshot: %w", err)
 	}
@@ -229,6 +250,9 @@ else
 fi`
 	if conn.os != "linux" {
 		command = `LC_ALL=C ps -axo pid=,user=,state=,rss=,command= 2>/dev/null | head -n 2000`
+	}
+	if conn.os == "windows" {
+		command = windowsProcessesScript
 	}
 	output, err := conn.run(ctx, command)
 	if err != nil {
@@ -284,7 +308,7 @@ func (m *Manager) CommandStream(ctx context.Context, userID, hostID, command str
 	if err != nil {
 		return "", err
 	}
-	output, err := runSSHCommandStream(ctx, conn.client, command, onDelta)
+	output, err := runSSHCommandStream(ctx, conn.client, conn.command(command), onDelta)
 	if err == nil {
 		m.markSeen(userID, hostID)
 	}
@@ -314,7 +338,7 @@ func (m *Manager) DockerLogin(ctx context.Context, userID, hostID, registry, use
 	if err != nil {
 		return "", err
 	}
-	output, err := runDockerLogin(ctx, conn.client, registry, username, password)
+	output, err := runDockerLogin(ctx, conn, registry, username, password)
 	if err == nil {
 		m.markSeen(userID, hostID)
 	}
@@ -374,7 +398,14 @@ func (m *Manager) markSeen(userID, hostID string) {
 }
 
 func (c *connection) run(ctx context.Context, command string) (string, error) {
-	return runSSHCommand(ctx, c.client, command)
+	return runSSHCommand(ctx, c.client, c.command(command))
+}
+
+func (c *connection) command(command string) string {
+	if c.os == "windows" {
+		return powerShellCommand(command)
+	}
+	return command
 }
 
 func (c *connection) heartbeat() {
@@ -384,7 +415,11 @@ func (c *connection) heartbeat() {
 		select {
 		case <-ticker.C:
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			_, err := c.run(ctx, "true")
+			heartbeat := "true"
+			if c.os == "windows" {
+				heartbeat = "exit 0"
+			}
+			_, err := c.run(ctx, heartbeat)
 			cancel()
 			if err != nil {
 				c.close(fmt.Errorf("agent SSH heartbeat: %w", err))
@@ -528,8 +563,8 @@ func runSSHCommandStream(ctx context.Context, client *ssh.Client, command string
 	}
 }
 
-func runDockerLogin(ctx context.Context, client *ssh.Client, registry, username, password string) (string, error) {
-	session, err := client.NewSession()
+func runDockerLogin(ctx context.Context, conn *connection, registry, username, password string) (string, error) {
+	session, err := conn.client.NewSession()
 	if err != nil {
 		return "", err
 	}
@@ -541,7 +576,11 @@ func runDockerLogin(ctx context.Context, client *ssh.Client, registry, username,
 	var stdout, stderr bytes.Buffer
 	session.Stdout = &stdout
 	session.Stderr = &stderr
-	if err := session.Start(dockerLoginCommand(registry, username)); err != nil {
+	command := dockerLoginCommand(registry, username)
+	if conn.os == "windows" {
+		command = conn.command(dockerLoginCommandWindows(registry, username))
+	}
+	if err := session.Start(command); err != nil {
 		_ = stdin.Close()
 		return "", err
 	}
@@ -577,6 +616,13 @@ func dockerLoginCommand(registry, username string) string {
 		return "docker login --username " + shellQuote(username) + " --password-stdin"
 	}
 	return "docker login " + shellQuote(registry) + " --username " + shellQuote(username) + " --password-stdin"
+}
+
+func dockerLoginCommandWindows(registry, username string) string {
+	if registry == "" {
+		return "docker login --username " + powerShellQuote(username) + " --password-stdin"
+	}
+	return "docker login " + powerShellQuote(registry) + " --username " + powerShellQuote(username) + " --password-stdin"
 }
 
 func shellQuote(value string) string {
@@ -664,13 +710,16 @@ func first(values []string) string {
 }
 
 func normalizeOS(value string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "darwin":
+	name := strings.ToLower(strings.TrimSpace(value))
+	switch {
+	case name == "darwin":
 		return "macos"
-	case "freebsd", "openbsd", "netbsd":
+	case name == "freebsd" || name == "openbsd" || name == "netbsd":
 		return "bsd"
+	case strings.Contains(name, "windows") || strings.Contains(name, "mingw") || strings.Contains(name, "msys") || strings.Contains(name, "cygwin"):
+		return "windows"
 	default:
-		return strings.ToLower(strings.TrimSpace(value))
+		return name
 	}
 }
 

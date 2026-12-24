@@ -81,19 +81,28 @@ func (a *API) runSessionAgentCommand(ctx context.Context, userID, sessionID, com
 	token := strings.ReplaceAll(uuid.NewString(), "-", "")
 	marker := "JEEX_AGENT_" + token
 	begin, end := "__"+marker+"_BEGIN__", "__"+marker+"_END__"
-	// The script is transport only. Keep it outside the project so read-only
-	// workspaces continue to work and failed runs cannot pollute Git status.
-	remotePath := ".jeex-terminal-agent-" + token + ".sh"
-	remoteAbsolutePath := "/tmp/" + remotePath
-	formattedOutput := fmt.Sprintf("%s:%%s\n; printf '__%s_DONE__\\n'", end, marker)
-	formattedSource := fmt.Sprintf("source %s; __jeex_terminal_agent_status=$?; printf %s \"$__jeex_terminal_agent_status\"; unset __jeex_terminal_agent_status; rm -f -- %s", shellQuote(remoteAbsolutePath), shellQuote(formattedOutput), shellQuote(remoteAbsolutePath))
-	redactorSource := "source " + shellQuote(remoteAbsolutePath)
-	script := fmt.Sprintf("printf '__%s_BEGIN__\\n'; %s\n__jeex_terminal_agent_status=$?; printf %s \"$__jeex_terminal_agent_status\"; unset __jeex_terminal_agent_status", marker, command, shellQuote(formattedOutput))
-	if err = live.BridgeWriteFile(ctx, remotePath, []byte(script), 0600); err != nil {
-		return sessionAgentCommandResult{}, fmt.Errorf("命令脚本未写入临时目录：%w", err)
+	doneMarker := "__" + marker + "_DONE__"
+	formattedSource, redactorSource := "", ""
+	cleanupScript := func() {}
+	if live.IsWindowsHost() {
+		script := windowsSessionAgentScript(command, begin, end, doneMarker)
+		formattedSource = terminal.PowerShellEncodedCommand(script)
+		redactorSource = formattedSource
+	} else {
+		// The script is transport only. Keep it outside the project so read-only
+		// workspaces continue to work and failed runs cannot pollute Git status.
+		remotePath := ".jeex-terminal-agent-" + token + ".sh"
+		remoteAbsolutePath := "/tmp/" + remotePath
+		formattedOutput := fmt.Sprintf("%s:%%s\n; printf '%s\\n'", end, doneMarker)
+		formattedSource = fmt.Sprintf("source %s; __jeex_terminal_agent_status=$?; printf %s \"$__jeex_terminal_agent_status\"; unset __jeex_terminal_agent_status; rm -f -- %s", shellQuote(remoteAbsolutePath), shellQuote(formattedOutput), shellQuote(remoteAbsolutePath))
+		redactorSource = "source " + shellQuote(remoteAbsolutePath)
+		script := fmt.Sprintf("printf '%s\\n'; %s\n__jeex_terminal_agent_status=$?; printf %s \"$__jeex_terminal_agent_status\"; unset __jeex_terminal_agent_status", begin, command, shellQuote(formattedOutput))
+		if err = live.BridgeWriteFile(ctx, remotePath, []byte(script), 0600); err != nil {
+			return sessionAgentCommandResult{}, fmt.Errorf("命令脚本未写入临时目录：%w", err)
+		}
+		cleanupScript = func() { _ = live.BridgeRemoveFile(context.Background(), remotePath) }
 	}
-	cleanupScript := func() { _ = live.BridgeRemoveFile(context.Background(), remotePath) }
-	protocol := terminal.NewAgentCommandProtocol(redactorSource, commandEscapeForDisplay(command), begin, end, "__"+marker+"_DONE__")
+	protocol := terminal.NewAgentCommandProtocol(redactorSource, commandEscapeForDisplay(command), begin, end, doneMarker)
 	if !live.InstallAgentOutputRedactor(protocol) {
 		cleanupScript()
 		return sessionAgentCommandResult{}, errors.New("无法初始化终端输出过滤器")
@@ -177,11 +186,33 @@ func interactiveShell(value string) bool {
 	}
 	name = strings.TrimSuffix(name, ".exe")
 	switch name {
-	case "sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "ash", "busybox", "pwsh", "powershell":
+	case "sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "ash", "busybox", "pwsh", "powershell", "cmd":
 		return true
 	default:
 		return false
 	}
+}
+
+func windowsSessionAgentScript(command, begin, end, done string) string {
+	return fmt.Sprintf(`$ErrorActionPreference='Continue'
+[Console]::WriteLine(%s)
+$jeexAgentStatus=0
+$global:LASTEXITCODE=$null
+try {
+  & {
+%s
+  }
+  if ($null -ne $LASTEXITCODE) { $jeexAgentStatus=[int]$LASTEXITCODE } elseif (-not $?) { $jeexAgentStatus=1 }
+} catch {
+  [Console]::Error.WriteLine($_.Exception.Message)
+  $jeexAgentStatus=1
+}
+[Console]::WriteLine(%s + ':' + $jeexAgentStatus)
+[Console]::WriteLine(%s)`, powerShellLiteral(begin), command, powerShellLiteral(end), powerShellLiteral(done))
+}
+
+func powerShellLiteral(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }
 
 func stripTerminalEscapes(value string) string {

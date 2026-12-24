@@ -659,7 +659,11 @@ func (m *Manager) DockerInstalled(ctx context.Context, userID, sessionID string)
 	if client == nil {
 		return false, errors.New("terminal connection is not available")
 	}
-	out, err := session.runCommand(client, "command -v docker 2>/dev/null || true")
+	check := "command -v docker 2>/dev/null || true"
+	if session.windowsHost() {
+		check = `powershell.exe -NoLogo -NoProfile -NonInteractive -Command "if (Get-Command docker -ErrorAction SilentlyContinue) { 'found' }"`
+	}
+	out, err := session.runCommand(client, check)
 	if err != nil {
 		return false, fmt.Errorf("check Docker installation: %w", err)
 	}
@@ -672,6 +676,9 @@ func (s *Session) ForegroundCommand() (string, error) {
 	s.mu.RUnlock()
 	if client == nil {
 		return "", errors.New("terminal connection is not available")
+	}
+	if s.windowsHost() {
+		return "powershell", nil
 	}
 	if meta.SessionMode == "normal" {
 		// A normal shell has no tmux pane metadata. The unique session marker in
@@ -2294,6 +2301,8 @@ func (s *Session) windowsHost() bool {
 	defer s.mu.RUnlock()
 	return s.platform == "windows"
 }
+
+func (s *Session) IsWindowsHost() bool { return s.windowsHost() }
 
 // startWindowsShell opens the configured Windows shell. Win32-OpenSSH gives
 // the session a ConPTY, so PowerShell and cmd stay interactive and

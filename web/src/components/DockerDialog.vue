@@ -188,6 +188,7 @@ const logMaxSize = ref("");
 const liveRestore = ref(false);
 
 const connected = computed(() => status.value?.state === "connected");
+const windowsHost = computed(() => status.value?.os === "windows" || props.host?.platform === "windows");
 const runningCount = computed(
   () => containers.value.filter((item) => isRunning(item.status)).length,
 );
@@ -203,7 +204,19 @@ function parseFloatValue(value = "") {
 }
 
 function shellQuote(value: string) {
+  if (windowsHost.value) return `'${value.replace(/'/g, "''")}'`;
   return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function windowsComposeContainerCommand(project: ComposeProject) {
+  const compose = composeCommand(project);
+  return `${compose} ps -a --format '{{.ID}}\\t{{.Name}}\\t{{.Service}}\\t{{.Image}}\\t{{.Status}}\\t{{.Ports}}\\t{{.Networks}}'
+[Console]::WriteLine('MODES')
+${compose} ps -aq | ForEach-Object {
+  $id=$_
+  $mode=docker inspect -f '{{.HostConfig.NetworkMode}}' $id 2>$null
+  if ($LASTEXITCODE -eq 0) { [Console]::WriteLine($id + [char]9 + $mode) }
+}`;
 }
 
 function isRunning(statusText: string) {
@@ -440,15 +453,21 @@ function parseComposeContainers(output: string) {
 }
 
 async function refreshContainers() {
-  const output = await command(
-    "docker ps -a --format '{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.Ports}}\\t{{.Networks}}'; printf '\\nMODES\\n'; for id in $(docker ps -aq); do mode=$(docker inspect -f '{{.HostConfig.NetworkMode}}' \"$id\" 2>/dev/null) || continue; printf '%s\\t%s\\n' \"$id\" \"$mode\"; done",
-  );
+  const output = await command(windowsHost.value
+    ? `docker ps -a --format '{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.Ports}}\\t{{.Networks}}'
+[Console]::WriteLine('MODES')
+docker ps -aq | ForEach-Object {
+  $id=$_
+  $mode=docker inspect -f '{{.HostConfig.NetworkMode}}' $id 2>$null
+  if ($LASTEXITCODE -eq 0) { [Console]::WriteLine($id + [char]9 + $mode) }
+}`
+    : "docker ps -a --format '{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.Ports}}\\t{{.Networks}}'; printf '\\nMODES\\n'; for id in $(docker ps -aq); do mode=$(docker inspect -f '{{.HostConfig.NetworkMode}}' \"$id\" 2>/dev/null) || continue; printf '%s\\t%s\\n' \"$id\" \"$mode\"; done");
   containers.value = parseContainers(output);
 }
 
 async function refreshContainerStats() {
   const output = await command(
-    "docker stats --no-stream --format '{{.ID}}\\t{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}\\t{{.PIDs}}' 2>/dev/null",
+    `docker stats --no-stream --format '{{.ID}}\\t{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.MemPerc}}\\t{{.NetIO}}\\t{{.BlockIO}}\\t{{.PIDs}}' ${windowsHost.value ? "2>$null" : "2>/dev/null"}`,
   );
   const resourceByID = parseContainerStats(output);
   containers.value = containers.value.map((item) => ({
@@ -459,9 +478,11 @@ async function refreshContainerStats() {
 }
 
 async function refreshMonitorOverview() {
-  const output = await command(
-    "docker info --format '{{.ServerVersion}}\\t{{.Driver}}\\t{{.Containers}}\\t{{.ContainersRunning}}\\t{{.ContainersPaused}}\\t{{.ContainersStopped}}\\t{{.Images}}'; printf '\\nDF\\n'; docker system df --format '{{.Type}}\\t{{.TotalCount}}\\t{{.Active}}\\t{{.Size}}\\t{{.Reclaimable}}' 2>/dev/null",
-  );
+  const output = await command(windowsHost.value
+    ? `docker info --format '{{.ServerVersion}}\\t{{.Driver}}\\t{{.Containers}}\\t{{.ContainersRunning}}\\t{{.ContainersPaused}}\\t{{.ContainersStopped}}\\t{{.Images}}'
+[Console]::WriteLine('DF')
+docker system df --format '{{.Type}}\\t{{.TotalCount}}\\t{{.Active}}\\t{{.Size}}\\t{{.Reclaimable}}' 2>$null`
+    : "docker info --format '{{.ServerVersion}}\\t{{.Driver}}\\t{{.Containers}}\\t{{.ContainersRunning}}\\t{{.ContainersPaused}}\\t{{.ContainersStopped}}\\t{{.Images}}'; printf '\\nDF\\n'; docker system df --format '{{.Type}}\\t{{.TotalCount}}\\t{{.Active}}\\t{{.Size}}\\t{{.Reclaimable}}' 2>/dev/null");
   monitorOverview.value = parseMonitorOverview(output);
 }
 
@@ -482,9 +503,9 @@ async function refreshCompose() {
 async function loadComposeServices(project: ComposeProject) {
   composeLoading[project.name] = true;
   try {
-    const output = await command(
-      `${composeCommand(project)} ps -a --format '{{.ID}}\\t{{.Name}}\\t{{.Service}}\\t{{.Image}}\\t{{.Status}}\\t{{.Ports}}\\t{{.Networks}}'; printf '\\nMODES\\n'; for id in $(${composeCommand(project)} ps -aq); do mode=$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$id" 2>/dev/null) || continue; printf '%s\\t%s\\n' "$id" "$mode"; done`,
-    );
+    const output = await command(windowsHost.value
+      ? windowsComposeContainerCommand(project)
+      : `${composeCommand(project)} ps -a --format '{{.ID}}\\t{{.Name}}\\t{{.Service}}\\t{{.Image}}\\t{{.Status}}\\t{{.Ports}}\\t{{.Networks}}'; printf '\\nMODES\\n'; for id in $(${composeCommand(project)} ps -aq); do mode=$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$id" 2>/dev/null) || continue; printf '%s\\t%s\\n' "$id" "$mode"; done`);
     composeServices[project.name] = parseComposeContainers(output);
   } catch (cause) {
     ElMessage.error(cause instanceof Error ? cause.message : `读取 ${project.name} 容器失败`);
@@ -500,9 +521,18 @@ async function toggleComposeProject(project: ComposeProject) {
 }
 
 async function refreshImages() {
-  const output = await command(
-    "docker images --format '{{.ID}}\\t{{.Repository}}\\t{{.Tag}}\\t{{.Size}}\\t{{.CreatedSince}}'; printf '\\nUSAGE\\n'; for id in $(docker ps -aq); do image_id=$(docker inspect -f '{{.Image}}' \"$id\" 2>/dev/null) || continue; container_name=$(docker inspect -f '{{.Name}}' \"$id\" 2>/dev/null) || continue; printf '%s\\t%s\\n' \"$image_id\" \"$container_name\"; done",
-  );
+  const output = await command(windowsHost.value
+    ? `docker images --format '{{.ID}}\\t{{.Repository}}\\t{{.Tag}}\\t{{.Size}}\\t{{.CreatedSince}}'
+[Console]::WriteLine('USAGE')
+docker ps -aq | ForEach-Object {
+  $id=$_
+  $imageId=docker inspect -f '{{.Image}}' $id 2>$null
+  if ($LASTEXITCODE -ne 0) { return }
+  $containerName=docker inspect -f '{{.Name}}' $id 2>$null
+  if ($LASTEXITCODE -ne 0) { return }
+  [Console]::WriteLine($imageId + [char]9 + $containerName)
+}`
+    : "docker images --format '{{.ID}}\\t{{.Repository}}\\t{{.Tag}}\\t{{.Size}}\\t{{.CreatedSince}}'; printf '\\nUSAGE\\n'; for id in $(docker ps -aq); do image_id=$(docker inspect -f '{{.Image}}' \"$id\" 2>/dev/null) || continue; container_name=$(docker inspect -f '{{.Name}}' \"$id\" 2>/dev/null) || continue; printf '%s\\t%s\\n' \"$image_id\" \"$container_name\"; done");
   images.value = parseImages(output);
 }
 
@@ -622,6 +652,8 @@ async function refresh() {
   error.value = "";
   try {
     await ensureConnected();
+    if (windowsHost.value && configPath.value === "/etc/docker/daemon.json")
+      configPath.value = "C:\\ProgramData\\Docker\\config\\daemon.json";
     if (activeTab.value === "containers") await refreshContainers();
     else if (activeTab.value === "compose") await refreshCompose();
     else if (activeTab.value === "images") await refreshImages();
@@ -980,6 +1012,16 @@ function composeCommandWithFirstFile(project: ComposeProject, firstFile: string)
   return `docker compose ${files.map((item) => `-f ${shellQuote(item)}`).join(" ")} -p ${shellQuote(project.name)}`;
 }
 
+function windowsComposeCommandWithTemporaryFile(project?: ComposeProject) {
+  if (!project) return "docker compose -f $tmp";
+  const files = project.configFiles
+    .split(/[,;]/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(1);
+  return `docker compose -f $tmp ${files.map((item) => `-f ${shellQuote(item)}`).join(" ")} -p ${shellQuote(project.name)}`;
+}
+
 async function editCompose(project: ComposeProject) {
   const path = projectConfigPath(project);
   if (!path) return ElMessage.warning("当前编排没有可识别的配置文件");
@@ -989,7 +1031,9 @@ async function editCompose(project: ComposeProject) {
   composeEditorOpen.value = true;
   composeEditorLoading.value = true;
   try {
-    const encoded = await command(`base64 < ${shellQuote(path)} | tr -d '\\n'`);
+    const encoded = await command(windowsHost.value
+      ? `$path=${shellQuote(path)}; [Convert]::ToBase64String([IO.File]::ReadAllBytes($path))`
+      : `base64 < ${shellQuote(path)} | tr -d '\\n'`);
     composeEditorText.value = base64Decode(encoded);
   } catch (cause) {
     composeEditorText.value = cause instanceof Error ? cause.message : "配置读取失败";
@@ -1003,13 +1047,31 @@ async function saveCompose() {
   composeEditorSaving.value = true;
   try {
     const data = base64Encode(composeEditorText.value);
-    const path = shellQuote(composeEditorPath.value);
+    const rawPath = composeEditorPath.value;
+    const path = shellQuote(rawPath);
     const validationPath = `${composeEditorPath.value}.velin-validate`;
     const validationCommand = composeEditorProject.value
       ? composeCommandWithFirstFile(composeEditorProject.value, validationPath)
       : `docker compose -f ${shellQuote(validationPath)}`;
-    await command(`TMP=${shellQuote(validationPath)}; DATA=${shellQuote(data)}; printf '%s' "$DATA" | base64 -d > "$TMP"; CODE=0; ${validationCommand} config --quiet || CODE=$?; rm -f "$TMP"; exit $CODE`);
-    await command(`DATA=${shellQuote(data)}; printf '%s' "$DATA" | base64 -d | (tee ${path} >/dev/null || sudo tee ${path} >/dev/null)`);
+    if (windowsHost.value) {
+      const temporaryProject = composeEditorProject.value
+        ? windowsComposeCommandWithTemporaryFile(composeEditorProject.value)
+        : "docker compose -f $tmp";
+      await command(`$target=${path}
+$data=${shellQuote(data)}
+$tmp=Join-Path ([IO.Path]::GetTempPath()) ('jeex-compose-' + [guid]::NewGuid().ToString('N') + '.yml')
+[IO.File]::WriteAllBytes($tmp, [Convert]::FromBase64String($data))
+try {
+  ${temporaryProject} config --quiet
+  if ($LASTEXITCODE -ne 0) { throw 'Docker Compose 配置校验失败' }
+} finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+$parent=Split-Path -Parent $target
+if ($parent) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+[IO.File]::WriteAllBytes($target, [Convert]::FromBase64String($data))`);
+    } else {
+      await command(`TMP=${shellQuote(validationPath)}; DATA=${shellQuote(data)}; printf '%s' "$DATA" | base64 -d > "$TMP"; CODE=0; ${validationCommand} config --quiet || CODE=$?; rm -f "$TMP"; exit $CODE`);
+      await command(`DATA=${shellQuote(data)}; printf '%s' "$DATA" | base64 -d | (tee ${path} >/dev/null || sudo tee ${path} >/dev/null)`);
+    }
     ElMessage.success("编排配置已保存");
     composeEditorOpen.value = false;
     await refreshCompose();
@@ -1081,8 +1143,17 @@ function applyConfigFields() {
 async function loadDockerConfig() {
   configLoading.value = true;
   try {
-    const path = shellQuote(configPath.value.trim() || "/etc/docker/daemon.json");
-    const output = await command(`CONFIG_PATH=${path}; printf 'DATA\\t'; if [ -r "$CONFIG_PATH" ]; then base64 < "$CONFIG_PATH" | tr -d '\\n'; fi; printf '\\n'`);
+    const rawPath = configPath.value.trim() || (windowsHost.value
+      ? "C:\\ProgramData\\Docker\\config\\daemon.json"
+      : "/etc/docker/daemon.json");
+    const path = shellQuote(rawPath);
+    const output = await command(windowsHost.value
+      ? `$path=${path}
+if (Test-Path -LiteralPath $path) {
+  $encoded=[Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
+  [Console]::WriteLine('DATA' + [char]9 + $encoded)
+} else { [Console]::WriteLine('DATA') }`
+      : `CONFIG_PATH=${path}; printf 'DATA\\t'; if [ -r "$CONFIG_PATH" ]; then base64 < "$CONFIG_PATH" | tr -d '\\n'; fi; printf '\\n'`);
     const line = output.split(/\r?\n/).find((item) => item.startsWith("DATA\t"));
     const encoded = line?.slice(5).trim() || "";
     configRaw.value = encoded ? base64Decode(encoded) : "{}";
@@ -1109,8 +1180,17 @@ async function saveDockerConfig() {
   configSaving.value = true;
   try {
     const data = base64Encode(JSON.stringify(parsed, null, 2) + "\n");
-    const path = shellQuote(configPath.value.trim() || "/etc/docker/daemon.json");
-    await command(`DATA=${shellQuote(data)}; printf '%s' "$DATA" | base64 -d | (tee ${path} >/dev/null || sudo tee ${path} >/dev/null)`);
+    const rawPath = configPath.value.trim() || (windowsHost.value
+      ? "C:\\ProgramData\\Docker\\config\\daemon.json"
+      : "/etc/docker/daemon.json");
+    const path = shellQuote(rawPath);
+    await command(windowsHost.value
+      ? `$path=${path}
+$data=${shellQuote(data)}
+$parent=Split-Path -Parent $path
+if ($parent) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+[IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($data))`
+      : `DATA=${shellQuote(data)}; printf '%s' "$DATA" | base64 -d | (tee ${path} >/dev/null || sudo tee ${path} >/dev/null)`);
     configRaw.value = JSON.stringify(parsed, null, 2);
     syncConfigFields();
     ElMessage.success("Docker 配置已保存，请重启 Docker 服务使其生效");
@@ -1133,7 +1213,11 @@ async function restartDocker() {
   }
   configRestarting.value = true;
   try {
-    await command("sudo systemctl restart docker || sudo service docker restart");
+    await command(windowsHost.value
+      ? `$service=Get-Service -Name 'docker','com.docker.service' -ErrorAction SilentlyContinue | Sort-Object -Property Status -Descending | Select-Object -First 1
+if (-not $service) { throw '未找到 docker 或 com.docker.service 服务' }
+Restart-Service -Name $service.Name -Force -ErrorAction Stop`
+      : "sudo systemctl restart docker || sudo service docker restart");
     ElMessage.success("Docker 服务已重启");
     await refresh();
   } catch (cause) {
@@ -1217,6 +1301,9 @@ watch(
     monitorOverview.value = undefined;
     monitorUpdatedAt.value = "";
     status.value = undefined;
+    configPath.value = props.host?.platform === "windows"
+      ? "C:\\ProgramData\\Docker\\config\\daemon.json"
+      : "/etc/docker/daemon.json";
     error.value = "";
     stopMonitorPolling();
     void refresh();
