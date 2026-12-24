@@ -288,6 +288,10 @@ const openWrtSSH = parseSSHMonitor('__SOURCE__\tlogread\nSep  4 10:00:00 router 
 assert.equal(openWrtSSH.available, true)
 assert.deepEqual(openWrtSSH.records.map((item) => [item.status, item.user, item.address]), [['failed', 'admin', '192.168.1.21'], ['success', 'root', '192.168.1.20']])
 const openWrtSessions = parseSSHMonitor('__SOURCE__\tlogread\n__ACTIVE__\nroot - 2026-09-04 12:00 00:00 4321 (192.168.1.30)\n')
+const windowsSSH = parseSSHMonitor('__SOURCE__\tOpenSSH/Operational\n1756350000.000 sshd: Accepted publickey for developer from 192.168.1.40 port 5522 ssh2\n__ACTIVE__\ndeveloper - 2026-09-04 10:00 00:00 0 (192.168.1.40)\n')
+assert.equal(windowsSSH.source, 'OpenSSH/Operational')
+assert.equal(windowsSSH.activeSessions, 1)
+assert.equal(windowsSSH.sessions[0].address, '192.168.1.40')
 assert.equal(openWrtSessions.activeSessions, 1)
 assert.deepEqual(openWrtSessions.sessions[0], { user: 'root', terminal: '-', pid: 4321, loginTime: '2026-09-04T12:00:00', idle: '00:00', address: '192.168.1.30' })
 

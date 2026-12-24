@@ -134,15 +134,27 @@ try {
 export const windowsSSHMonitorCommand = `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8
 $tab=[char]9
 [Console]::WriteLine('__SOURCE__' + $tab + 'OpenSSH/Operational')
+$active=@{}
 try {
   Get-WinEvent -FilterHashtable @{ LogName='OpenSSH/Operational'; StartTime=(Get-Date).AddHours(-24) } -ErrorAction Stop |
-    Select-Object -First 1000 | ForEach-Object {
+    Sort-Object TimeCreated | ForEach-Object {
       $message=($_.Message -replace '\r?\n',' ')
       $stamp=[DateTimeOffset]$_.TimeCreated
       [Console]::WriteLine($stamp.ToUnixTimeSeconds().ToString() + '.000 ' + $message)
+      if ($message -match 'Accepted\s+\S+\s+for\s+(\S+)\s+from\s+(\S+)') {
+        $key=($matches[1] + '|' + $matches[2]).ToLowerInvariant()
+        $active[$key]=[pscustomobject]@{ User=$matches[1]; Address=$matches[2]; Login=$_.TimeCreated }
+      } elseif ($message -match '(?:Disconnected from user|Connection closed by user)\s+(\S+)\s+(?:from\s+)?(\S+)') {
+        $key=($matches[1] + '|' + $matches[2]).ToLowerInvariant()
+        [void]$active.Remove($key)
+      }
     }
 } catch {}
-[Console]::WriteLine('__ACTIVE__')`;
+[Console]::WriteLine('__ACTIVE__')
+foreach ($item in $active.Values) {
+  $stamp=[DateTimeOffset]$item.Login
+  [Console]::WriteLine($item.User + ' - ' + $stamp.ToString('yyyy-MM-dd') + ' ' + $stamp.ToString('HH:mm') + ' 00:00 0 (' + $item.Address + ')')
+}`;
 
 export function parseMonitorCounters(output: string, collectedAt = Date.now()): MonitorCounters {
   const values = new Map<string, string[]>();
