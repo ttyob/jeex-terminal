@@ -145,9 +145,16 @@ type AgentConversation = {
 };
 const maxAgentHistoryMessages = 40;
 const maxAgentMessageBytes = 32000;
+const initialAgentRenderCount = 60;
+const agentRenderBatchSize = 60;
+const maxAgentMarkdownCacheEntries = 300;
 const agentTruncationMarker = "\n\n[内容过长，已截断]";
 const agentTextEncoder = new TextEncoder();
 const chatMessages = ref<AgentChatMessage[]>([]);
+const chatRenderCount = ref(initialAgentRenderCount);
+const renderedChatMessages = computed(() => chatMessages.value.slice(-chatRenderCount.value));
+const hiddenChatMessageCount = computed(() => Math.max(0, chatMessages.value.length - renderedChatMessages.value.length));
+const markdownCache = new Map<string, { content: string; html: string }>();
 const chatHistory = ref<AgentHistoryMessage[]>([]);
 const commandProposals = ref<AgentCommandProposal[]>([]);
 const expandedResultIDs = ref<Set<string>>(new Set());
@@ -236,6 +243,7 @@ watch(
     quotedSelection.value = props.quotedText?.trim() || "";
     historyOpen.value = false;
     chatMessages.value = [];
+    chatRenderCount.value = initialAgentRenderCount;
     chatHistory.value = [];
     commandProposals.value = [];
     expandedResultIDs.value = new Set();
@@ -1148,9 +1156,19 @@ function cancelProposal(proposal: AgentCommandProposal) {
   persistCurrentConversation();
 }
 
-function renderMarkdown(content: string) {
+function renderMarkdown(messageID: string, content: string) {
+  const cached = markdownCache.get(messageID);
+  if (cached?.content === content) return cached.html;
   const html = marked.parse(content, { gfm: true, breaks: true, async: false });
-  return DOMPurify.sanitize(String(html));
+  const sanitized = DOMPurify.sanitize(String(html));
+  markdownCache.delete(messageID);
+  markdownCache.set(messageID, { content, html: sanitized });
+  while (markdownCache.size > maxAgentMarkdownCacheEntries) {
+    const oldest = markdownCache.keys().next().value;
+    if (oldest === undefined) break;
+    markdownCache.delete(oldest);
+  }
+  return sanitized;
 }
 
 function agentMessageByteLength(content: string) {
@@ -1259,6 +1277,7 @@ function startConversation(closeHistory = true) {
   conversations.value.unshift(conversation);
   activeConversationID.value = conversation.id;
   chatMessages.value = [];
+  chatRenderCount.value = initialAgentRenderCount;
   chatHistory.value = [];
   commandProposals.value = [];
   expandedResultIDs.value = new Set();
@@ -1278,6 +1297,7 @@ function selectConversation(id: string, closeHistory = true) {
   if (activeConversationID.value !== id) persistCurrentConversation();
   activeConversationID.value = id;
   chatMessages.value = conversation.messages.map((item) => ({ ...item }));
+  chatRenderCount.value = initialAgentRenderCount;
   chatHistory.value = normalizeAgentHistory(conversation.history);
   const interrupted = ["running", "executing", "retrying", "awaiting_approval"].includes(conversation.taskState || "");
   currentTaskGoal.value = conversation.taskGoal || "";
@@ -1355,6 +1375,18 @@ function handleChatScroll() {
   if (!element) return;
   followChatOutput =
     element.scrollHeight - element.scrollTop - element.clientHeight < 72;
+}
+
+async function loadEarlierMessages() {
+  const element = chatLog.value;
+  const previousHeight = element?.scrollHeight || 0;
+  const previousTop = element?.scrollTop || 0;
+  chatRenderCount.value = Math.min(
+    chatMessages.value.length,
+    chatRenderCount.value + agentRenderBatchSize,
+  );
+  await nextTick();
+  if (element) element.scrollTop = previousTop + (element.scrollHeight - previousHeight);
 }
 
 function scheduleChatScroll(force = false) {
@@ -1497,8 +1529,14 @@ function resultCommand(content: string) {
               <Bot :size="30" />
               <span>{{ connected ? "开始一个任务" : "请先连接主机" }}</span>
             </div>
+            <button
+              v-if="hiddenChatMessageCount"
+              type="button"
+              class="agent-load-earlier"
+              @click="loadEarlierMessages"
+            >加载更早消息 · 还有 {{ hiddenChatMessageCount }} 条</button>
             <article
-              v-for="message in chatMessages"
+              v-for="message in renderedChatMessages"
               :key="message.id"
               class="agent-chat-message"
               :class="[message.role, { failed: message.success === false }]"
@@ -1532,7 +1570,7 @@ function resultCommand(content: string) {
                     class="agent-result-output"
                   >{{ message.content }}</pre>
                 </template>
-                <div v-else class="agent-markdown" v-html="renderMarkdown(message.content)"></div>
+                <div v-else class="agent-markdown" v-html="renderMarkdown(message.id, message.content)"></div>
               </div>
             </article>
             <div v-if="chatting && taskState !== 'awaiting_approval'" class="agent-thinking"><i></i><i></i><i></i></div>
@@ -2140,12 +2178,31 @@ function resultCommand(content: string) {
   padding: 20px 16px 28px;
   overflow: visible;
 }
+.agent-load-earlier {
+  align-self: center;
+  min-height: 30px;
+  padding: 5px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.agent-load-earlier:hover,
+.agent-load-earlier:focus-visible {
+  border-color: var(--accent-border);
+  color: var(--text);
+}
 .agent-chat-message {
   display: flex;
   align-items: flex-start;
   gap: 10px;
   width: 100%;
   align-self: flex-start;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
 }
 .agent-chat-message.user { flex-direction: row-reverse; }
 .agent-message-avatar {

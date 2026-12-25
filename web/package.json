@@ -12,6 +12,7 @@
     "typecheck": "vue-tsc -b",
     "test": "node scripts/unit.mjs",
     "test:agent-task": "node scripts/agent-task.mjs",
+    "test:agent-performance": "node scripts/agent-performance.mjs",
     "test:quick-chat": "node scripts/quick-chat.mjs",
     "test:editor-search-navigation": "node scripts/editor-search-navigation.mjs",
     "test:project-search": "node scripts/project-search.mjs",
