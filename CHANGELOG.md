@@ -4,6 +4,12 @@
 
 发布通道（自 2026-12-10 起）：服务端 `v*` 发布只提供 Docker 镜像与 Windows EXE，不再附带飞牛 `.fpk`；Android 客户端改用 `android-v*` 标签单独发布，APK 不再跟随服务端版本。下方历史版本保留发布当时的下载说明，其中 `.fpk` 与跟随服务端发布的 APK 已不再自动产出。完整规则见[发布流程](docs/release.md)。
 
+## v0.4.13
+
+- 优化右键 Agent 打开长会话的性能：首次仅渲染最近 60 条消息，向上分批加载更早记录，并按消息缓存 Markdown 解析结果，降低长会话打开时的卡顿。
+- 修复同一个 OSC 8 标签包含多个文件路径时原生链接范围跨越中文说明的问题；多个路径现在分别显示下划线并独立点击。
+- 服务端可更新至 `ghcr.io/ttyob/jeex-terminal:0.4.13`（amd64 / arm64）；Windows 下载 `jeex-terminal-windows-gui-amd64-v0.4.13.exe`。Android 继续使用 `android-v0.4.29`。
+
 ## Android v0.4.29
 
 - 修复安卓终端输入框向 Codex 发送消息时，正文已经出现但 Enter 被 TUI 当作换行的问题。正文写入后等待 120 毫秒，再向同一连接单独发送 Enter。
