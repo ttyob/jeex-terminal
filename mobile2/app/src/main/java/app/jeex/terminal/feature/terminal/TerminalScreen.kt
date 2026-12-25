@@ -388,8 +388,19 @@ private fun TerminalScreenContent(
             toast("终端尚未连接")
             return
         }
-        term.paste(text)
-        socket?.sendInput(byteArrayOf(13))
+        val transport = socket
+        if (transport == null) {
+            toast("终端尚未连接")
+            return
+        }
+        submitTerminalComposerText(
+            text = text,
+            writeText = term::paste,
+            schedule = { delay, action -> handler.postDelayed(action, delay) },
+            writeEnter = {
+                if (socket === transport) transport.sendInput(byteArrayOf(13))
+            },
+        )
         draftState.value = ""
         confirmSend = null
     }
