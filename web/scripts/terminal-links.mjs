@@ -170,6 +170,17 @@ try {
   const android = 'android/app/src/main/java/com/aurora/emby/LaunchScreen.kt'
   const harmony = 'harmony/entry/src/main/ets/components/ServerScreens.ets'
   const shot = '.build/tmp/20261223-082514-mobile-server-card-designs/ios-server-manager-n1.png'
+  const prototype = '.build/tmp/20261225-172015-website-redesign/design-a-cinema-dark.html'
+  await paint(`  • 设计图： ${shot} （原型： ${prototype}）`, 180)
+  const splitLinks = await page.evaluate(() => window.links(1))
+  assert.deepEqual(splitLinks.map(link => link.text), [shot, prototype], 'space-separated design and prototype paths must stay separate')
+  for (const [index, link] of splitLinks.entries()) {
+    const column = link.range.start.x - 1
+    const box = await page.locator('.terminal-canvas > .xterm .xterm-screen').boundingBox()
+    await page.mouse.move(box.x + (column + .5) * box.width / 180, box.y + box.height / 48)
+    const hovered = await page.evaluate(() => window.terminal._core.linkifier.currentLink?.link.text)
+    assert.equal(hovered, index === 0 ? shot : prototype)
+  }
   for (const spacer of ['', '\u200b', ' ']) {
     await paint(`  • iOS (${ios})：已实机截图验收通过${spacer}(${shot})。`, 150)
     const links = await page.evaluate(() => window.links(1))
@@ -358,9 +369,46 @@ try {
     await page.locator('.image-preview-dialog .el-dialog__headerbtn').click()
     await page.locator('.image-preview-dialog').waitFor({ state: 'hidden' })
   }
+  const prototypeReport = `  • 设计图： ${shot} （原型： ${prototype}）`
+  await paint(osc(shot, prototypeReport), 180)
+  const oscSplitLinks = await page.evaluate(() => window.links(1))
+  assert.deepEqual(oscSplitLinks.map(link => link.text), [shot, prototype], 'an OSC label containing two paths must expose two links')
+  for (const link of oscSplitLinks) {
+    assert.equal(link.range.end.x - link.range.start.x + 1, link.text.length, 'each OSC path range must cover only its path')
+  }
+  for (const [index, expected] of [shot, prototype].entries()) {
+    const column = oscSplitLinks[index].range.start.x - 1
+    const box = await page.locator('.terminal-canvas > .xterm .xterm-screen').boundingBox()
+    await page.mouse.move(box.x + (column + .5) * box.width / 180, box.y + box.height / 48)
+    assert.equal(await page.evaluate(() => window.terminal._core.linkifier.currentLink?.link.text), expected)
+  }
+  const gapColumn = oscSplitLinks[0].range.end.x + 2
+  const box = await page.locator('.terminal-canvas > .xterm .xterm-screen').boundingBox()
+  await page.mouse.move(box.x + (gapColumn + .5) * box.width / 180, box.y + box.height / 48)
+  assert.equal(await page.evaluate(() => window.terminal._core.linkifier.currentLink?.link.text), undefined, 'Chinese prose between two OSC paths must not join their hover ranges')
+  await page.mouse.move(box.x + (oscSplitLinks[0].range.start.x - .5) * box.width / 180, box.y + box.height / 48)
+  if (windows) {
+    const underlined = await page.evaluate(() => [...document.querySelectorAll('.xterm-rows > div:first-child span')]
+      .filter(span => span.style.textDecoration.includes('underline')).map(span => span.textContent).join(''))
+    assert.ok(underlined.includes(shot) && !underlined.includes('原型'), `OSC hover must not underline prose between paths: ${underlined}`)
+  } else {
+    const gapUnderlined = await page.evaluate(({ start, end }) => {
+      const canvas = document.querySelector('.xterm-link-layer')
+      if (!canvas) return false
+      const context = canvas.getContext('2d')
+      const width = canvas.width / window.terminal.cols
+      const height = canvas.height / window.terminal.rows
+      for (let column = start; column <= end; column++) {
+        const pixels = context.getImageData(column * width, 0, 1, height).data
+        if (pixels.some((value, index) => index % 4 === 3 && value > 0)) return true
+      }
+      return false
+    }, { start: oscSplitLinks[0].range.end.x, end: oscSplitLinks[1].range.start.x - 2 })
+    assert.equal(gapUnderlined, false, 'OSC link layer must leave the gap between paths undecorated')
+  }
   const report = `  • iOS (${ios})：已实机截图验收通过(${shot})。`
   for (const text of [report, osc(report, report)]) {
-    await page.waitForFunction(() => !document.querySelector('.el-message'), undefined, { timeout: 6000 })
+    await page.evaluate(() => document.querySelectorAll('.el-message').forEach(element => element.remove()))
     await paint(text, 150)
     await click(43)
     assert.equal(await page.locator('.image-preview-dialog:visible, .terminal-link-dialog:visible').count(), 0)

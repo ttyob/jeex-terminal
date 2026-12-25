@@ -80,18 +80,19 @@ function directTerminalHyperlinkTarget(value: string): { value: string; kind: Li
   return { value: path, kind: imageExtension.test(path) ? "image" : "file" };
 }
 
-function terminalHyperlinkMatch(raw: string): TerminalHyperlinkMatch | undefined {
+function terminalHyperlinkMatches(raw: string): TerminalHyperlinkMatch[] {
   const leading = raw.length - raw.trimStart().length;
   const value = raw.trim();
-  if (!value || value.length > 8192 || /[\x00-\x1f\x7f]/.test(value)) return;
+  if (!value || value.length > 8192 || /[\x00-\x1f\x7f]/.test(value)) return [];
   const direct = directTerminalHyperlinkTarget(value);
-  if (direct) return { ...direct, sourceStart: leading, sourceLength: value.length, embedded: false };
+  if (direct) return [{ ...direct, sourceStart: leading, sourceLength: value.length, embedded: false }];
   // Never turn another application's URI into a host path. Only plain prose or
   // the two explicitly supported file schemes may use the suffix fallback.
-  if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/^(?:file|sandbox):/i.test(value)) return;
+  if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/^(?:file|sandbox):/i.test(value)) return [];
 
   // Some TUIs put the visible row text in OSC 8 instead of a hidden URI. Only
   // accept the path suffix and continue routing it as a file on this host.
+  const matches: TerminalHyperlinkMatch[] = [];
   for (const token of linkTokens(value)) {
     const match = token.raw.match(embeddedPathPattern);
     if (!match) continue;
@@ -100,13 +101,18 @@ function terminalHyperlinkMatch(raw: string): TerminalHyperlinkMatch | undefined
       value: embedded,
       kind: imageExtension.test(embedded.split(/[?#]/, 1)[0] || "") ? "image" : "file",
     };
-    return {
+    matches.push({
       ...target,
       sourceStart: leading + token.start + (match.index || 0),
       sourceLength: embedded.length,
       embedded: true,
-    };
+    });
   }
+  return matches;
+}
+
+function terminalHyperlinkMatch(raw: string): TerminalHyperlinkMatch | undefined {
+  return terminalHyperlinkMatches(raw)[0];
 }
 
 export function terminalHyperlinkTarget(raw: string): { value: string; kind: LinkKind } | undefined {
@@ -181,13 +187,19 @@ export function installTerminalHyperlinkRangeGuard(terminal: Terminal): (() => v
   const original = provider.provideLinks.bind(provider);
   const wrapped: ILinkProvider["provideLinks"] = (lineNumber, callback) => {
     original(lineNumber, (links) => {
-      callback(links?.map((link) => {
+      callback(links?.map((link): ILink | undefined => {
         const visible = linkRangeText(terminal, link.range);
-        const match = terminalHyperlinkMatch(visible);
+        const matches = terminalHyperlinkMatches(visible);
+        // A single OSC label containing several paths cannot describe them with
+        // one native range. Drop it and let the path provider create separate
+        // links; narrowing this range to the first path still leaves native and
+        // custom providers fighting over the prose between paths.
+        if (matches.length > 1) return;
+        const match = matches[0];
         if (!match?.embedded) return link;
         const range = linkRangeForMatch(terminal, link.range, match);
         return range ? { ...link, range } : link;
-      }));
+      }).filter((link): link is ILink => Boolean(link)));
     });
   };
   provider.provideLinks = wrapped;
