@@ -16,12 +16,14 @@ type bridgeWriter struct{ bytes.Buffer }
 func (*bridgeWriter) Close() error { return nil }
 
 type recordingBridgeWriter struct {
-	writes [][]byte
+	writes    [][]byte
+	writtenAt []time.Time
 }
 
 func (*recordingBridgeWriter) Close() error { return nil }
 func (w *recordingBridgeWriter) Write(data []byte) (int, error) {
 	w.writes = append(w.writes, bytes.Clone(data))
+	w.writtenAt = append(w.writtenAt, time.Now())
 	return len(data), nil
 }
 func TestBridgeObservationAndSerializedInput(t *testing.T) {
@@ -164,5 +166,8 @@ func TestBridgeAIPromptSubmitsEnterAsASeparateWrite(t *testing.T) {
 	}
 	if len(writer.writes) != 2 || string(writer.writes[0]) != "hello Codex" || string(writer.writes[1]) != "\r" {
 		t.Fatalf("prompt must be written before a separate Enter: %#v", writer.writes)
+	}
+	if elapsed := writer.writtenAt[1].Sub(writer.writtenAt[0]); elapsed < aiPromptSubmitDelay {
+		t.Fatalf("Enter reached the PTY too soon after the prompt body: %s", elapsed)
 	}
 }

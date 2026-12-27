@@ -393,16 +393,47 @@ private fun TerminalScreenContent(
             toast("终端尚未连接")
             return
         }
-        submitTerminalComposerText(
+        val accepted = submitTerminalComposerText(
             text = text,
-            writeText = term::paste,
+            bracketedPaste = termView?.mEmulator?.isBracketedPasteMode ?: false,
+            sendText = { payload, done ->
+                transport.sendInput(payload) { ack ->
+                    handler.post {
+                        if (socket === transport) {
+                            done(ack.written)
+                        } else {
+                            done(false)
+                        }
+                    }
+                }
+            },
             schedule = { delay, action -> handler.postDelayed(action, delay) },
             writeEnter = {
-                if (socket === transport) transport.sendInput(byteArrayOf(13))
+                if (socket === transport) {
+                    val sent = transport.sendInput(byteArrayOf(13)) { ack ->
+                        if (!ack.written) {
+                            handler.post {
+                                toast("正文已写入，但回车发送失败；请回到终端手动按回车")
+                            }
+                        }
+                    }
+                    if (!sent) toast("正文已写入，但回车发送失败；请回到终端手动按回车")
+                }
+            },
+            onFailure = { failure ->
+                toast(
+                    when (failure) {
+                        TerminalComposerFailure.NotSent -> "发送失败，终端连接已断开"
+                        TerminalComposerFailure.Rejected -> "终端拒绝输入，请重新接管后重试"
+                    },
+                )
+                if (draftState.value.isBlank()) draftState.value = text
             },
         )
-        draftState.value = ""
-        confirmSend = null
+        if (accepted) {
+            draftState.value = ""
+            confirmSend = null
+        }
     }
 
     fun submitDraft() {

@@ -17,9 +17,17 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+
+internal data class TerminalInputAck(val written: Boolean, val code: String)
+
+private data class PendingInputAck(
+    val callback: (TerminalInputAck) -> Unit,
+    val timeout: ScheduledFuture<*>?,
+)
 
 /**
  * Thin WebSocket transport for one remote terminal. It keeps the byte stream,
@@ -69,6 +77,7 @@ class TerminalSocket(
     private var attempt = 0
     private var pendingResize: ScheduledFuture<*>? = null
     private var pendingReconnect: ScheduledFuture<*>? = null
+    private val pendingInputAcks = ConcurrentHashMap<String, PendingInputAck>()
 
     private var cols = 0
     private var rows = 0
@@ -106,6 +115,7 @@ class TerminalSocket(
         stopped = true
         connected = false
         connecting = false
+        failPendingInputs("connection_closed")
         synchronized(this) {
             generation += 1
             pendingResize?.cancel(false)
@@ -116,14 +126,27 @@ class TerminalSocket(
         scheduler.shutdownNow()
     }
 
-    fun sendInput(data: ByteArray) {
-        if (data.isEmpty()) return
+    internal fun sendInput(data: ByteArray, onAck: ((TerminalInputAck) -> Unit)? = null): Boolean {
+        if (data.isEmpty()) return false
+        val inputID = UUID.randomUUID().toString()
         val payload = buildJsonObject {
             put("type", "input")
             put("data", Base64.encodeToString(data, Base64.NO_WRAP))
-            put("inputID", UUID.randomUUID().toString())
+            put("inputID", inputID)
         }
-        send(payload.toString())
+        if (onAck != null) {
+            val timeout = try {
+                scheduler.schedule({
+                    completeInputAck(inputID, TerminalInputAck(written = false, code = "ack_timeout"))
+                }, 5, TimeUnit.SECONDS)
+            } catch (_: Exception) {
+                null
+            }
+            pendingInputAcks[inputID] = PendingInputAck(onAck, timeout)
+        }
+        val sent = send(payload.toString())
+        if (!sent) pendingInputAcks.remove(inputID)?.timeout?.cancel(false)
+        return sent
     }
 
     fun requestControl(force: Boolean) {
@@ -185,9 +208,9 @@ class TerminalSocket(
         }
     }
 
-    private fun send(text: String) {
-        val ws = socket ?: return
-        ws.send(text)
+    private fun send(text: String): Boolean {
+        val ws = socket ?: return false
+        return ws.send(text)
     }
 
     private fun open(reconnecting: Boolean = false) {
@@ -260,10 +283,12 @@ class TerminalSocket(
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                failPendingInputs("connection_closing")
                 webSocket.close(code, reason)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                failPendingInputs("connection_closed")
                 if (stopped || reconnectBlocked || currentGen != generation) return
                 connected = false
                 connecting = false
@@ -362,8 +387,13 @@ class TerminalSocket(
                 liveOffset = maxOf(liveOffset, obj.long("offset"))
             }
             "input_ack" -> {
-                if (obj.string("result") != "written") {
-                    val code = obj.string("code").orEmpty()
+                val result = obj.string("result").orEmpty()
+                val code = obj.string("code").orEmpty()
+                completeInputAck(
+                    obj.string("inputID").orEmpty(),
+                    TerminalInputAck(written = result == "written", code = code),
+                )
+                if (result != "written") {
                     if (code == "not_controller") {
                         controlled = false
                         listener.onControlled(false)
@@ -388,6 +418,7 @@ class TerminalSocket(
                 requestControl(false)
             }
             "finished", "closed" -> {
+                failPendingInputs("session_finished")
                 reconnectBlocked = true
                 connected = false
                 controlled = false
@@ -434,6 +465,21 @@ class TerminalSocket(
             return null
         }
         return bytes.takeIf { it.isNotEmpty() }
+    }
+
+    private fun failPendingInputs(code: String) {
+        val callbacks = pendingInputAcks.values.toList()
+        pendingInputAcks.clear()
+        callbacks.forEach { pending ->
+            pending.timeout?.cancel(false)
+            pending.callback(TerminalInputAck(written = false, code = code))
+        }
+    }
+
+    private fun completeInputAck(inputID: String, ack: TerminalInputAck) {
+        val pending = pendingInputAcks.remove(inputID) ?: return
+        pending.timeout?.cancel(false)
+        pending.callback(ack)
     }
 
     private fun JsonObject.string(key: String): String? =

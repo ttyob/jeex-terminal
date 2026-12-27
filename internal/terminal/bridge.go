@@ -379,7 +379,9 @@ func (w *bridgeTailWriter) Write(data []byte) (int, error) {
 var bridgePasteMode = regexp.MustCompile("\\x1b\\[\\?([0-9;]+)([hl])")
 var ErrExternalInputRejected = errors.New("external input rejected")
 
-const aiPromptSubmitDelay = 80 * time.Millisecond
+// Codex processes bracketed paste and Enter as separate TUI events. Keep a
+// visible gap so a burst delivered over SSH cannot turn Enter into a newline.
+const aiPromptSubmitDelay = 260 * time.Millisecond
 
 func bridgePasteEnabled(raw []byte) bool {
 	enabled := false

@@ -1,18 +1,46 @@
 package app.jeex.terminal.feature.terminal
 
-internal const val TerminalComposerSubmitDelayMs = 120L
+internal const val TerminalComposerSubmitDelayMs = 260L
+
+private val terminalControlCharacters = Regex("[\\u001B\\u0080-\\u009F]")
+private val terminalLineBreaks = Regex("\\r?\\n")
+
+internal enum class TerminalComposerFailure {
+    NotSent,
+    Rejected,
+}
+
+internal fun terminalComposerPayload(text: String, bracketedPaste: Boolean): ByteArray {
+    val sanitized = text
+        .replace(terminalControlCharacters, "")
+        .replace(terminalLineBreaks, "\r")
+    val bytes = sanitized.toByteArray(Charsets.UTF_8)
+    if (!bracketedPaste) return bytes
+    return byteArrayOf(0x1B, '['.code.toByte(), '2'.code.toByte(), '0'.code.toByte(), '0'.code.toByte(), '~'.code.toByte()) +
+        bytes +
+        byteArrayOf(0x1B, '['.code.toByte(), '2'.code.toByte(), '0'.code.toByte(), '1'.code.toByte(), '~'.code.toByte())
+}
 
 /**
- * Let the TUI consume pasted text before sending a separate Enter key. Sending
- * both in one burst lets Codex receive CR as part of the paste and insert a new
- * line without submitting the prompt.
+ * Wait until the server confirms that the complete paste reached the PTY, then
+ * let the TUI consume it before sending a separate Enter key. Sending Enter on
+ * a timer without that acknowledgement can overtake a slow mobile connection.
  */
 internal fun submitTerminalComposerText(
     text: String,
-    writeText: (String) -> Unit,
+    bracketedPaste: Boolean,
+    sendText: (ByteArray, (Boolean) -> Unit) -> Boolean,
     schedule: (Long, () -> Unit) -> Unit,
     writeEnter: () -> Unit,
-) {
-    writeText(text)
-    schedule(TerminalComposerSubmitDelayMs, writeEnter)
+    onFailure: (TerminalComposerFailure) -> Unit,
+): Boolean {
+    val sent = sendText(terminalComposerPayload(text, bracketedPaste)) { written ->
+        if (written) {
+            schedule(TerminalComposerSubmitDelayMs, writeEnter)
+        } else {
+            onFailure(TerminalComposerFailure.Rejected)
+        }
+    }
+    if (!sent) onFailure(TerminalComposerFailure.NotSent)
+    return sent
 }

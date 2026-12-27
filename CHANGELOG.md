@@ -4,6 +4,12 @@
 
 发布通道（自 2026-12-10 起）：服务端 `v*` 发布只提供 Docker 镜像与 Windows EXE，不再附带飞牛 `.fpk`；Android 客户端改用 `android-v*` 标签单独发布，APK 不再跟随服务端版本。下方历史版本保留发布当时的下载说明，其中 `.fpk` 与跟随服务端发布的 APK 已不再自动产出。完整规则见[发布流程](docs/release.md)。
 
+## v0.4.14 / Android v0.4.30
+
+- 修复安卓 Codex 消息正文已经进入 TUI、但只产生一个换行而没有提交的问题。终端输入框现在把粘贴内容合并为一个完整输入帧，并在服务端确认正文已写入 PTY 后，再单独发送 Enter；连接断开或服务端拒绝写入时会保留草稿并提示重试。
+- 服务端 AI 对话提交也把正文与 Enter 的间隔从 80 毫秒提高到 260 毫秒，确保 Codex 先处理完粘贴事件，再接收独立回车，覆盖单行和多行消息。
+- 服务端可更新至 `ghcr.io/ttyob/jeex-terminal:0.4.14`（amd64 / arm64）；Windows 下载 `jeex-terminal-windows-gui-amd64-v0.4.14.exe`；Android 下载 `jeex-terminal-0.4.30-release.apk`。
+
 ## v0.4.13
 
 - 优化右键 Agent 打开长会话的性能：首次仅渲染最近 60 条消息，向上分批加载更早记录，并按消息缓存 Markdown 解析结果，降低长会话打开时的卡顿。
