@@ -16,8 +16,34 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
 )
+
+func TestClaudeRecordCandidatesAreDirectoryScopedAndExplicitlySelectable(t *testing.T) {
+	if got := claudeProjectFolderName("/www/wwwroot/webssh.dev"); got != "-www-wwwroot-webssh-dev" {
+		t.Fatalf("Claude project folder=%q", got)
+	}
+	client, home := transcriptTestClient(t)
+	firstID, secondID := uuid.NewString(), uuid.NewString()
+	first := writeTranscriptFixture(t, home, "claude", firstID, time.Now().Add(-time.Minute))
+	second := writeTranscriptFixture(t, home, "claude", secondID, time.Now())
+	page, err := queryClaudeRecordCandidates(context.Background(), client, home, "/project", "", "", "")
+	if err != nil || len(page.Items) != 2 || page.Items[0].ID != secondID || page.Items[1].ID != firstID ||
+		page.Items[0].UpdatedAt < time.Now().Add(-time.Hour).Unix() || page.Items[0].UpdatedAt > time.Now().Add(time.Minute).Unix() {
+		t.Fatalf("page=%+v err=%v", page, err)
+	}
+	one, err := queryClaudeRecordCandidates(context.Background(), client, home, "/project", firstID, "", "")
+	if err != nil || len(one.Items) != 1 || one.Items[0].Path != first {
+		t.Fatalf("explicit page=%+v err=%v", one, err)
+	}
+	if !claudeRecordChoicePathValid(client, home, first) || !claudeRecordChoicePathValid(client, home, second) {
+		t.Fatal("valid Claude session paths were rejected")
+	}
+	if claudeRecordChoicePathValid(client, home, filepath.Join(home, ".claude/projects/-project/not-a-session.jsonl")) {
+		t.Fatal("non-UUID Claude record path was accepted")
+	}
+}
 
 func TestCodexCandidateSSHPageIsNotTruncatedAt4KiB(t *testing.T) {
 	_, private, err := ed25519.GenerateKey(rand.Reader)

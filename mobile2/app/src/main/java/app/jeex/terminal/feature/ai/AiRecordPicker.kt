@@ -46,6 +46,7 @@ internal fun AiRecordPicker(
     api: JeexApi,
     sessionId: String,
     terminalName: String,
+    agentLabel: String,
     onDismiss: () -> Unit,
     onSelected: () -> Unit,
 ) {
@@ -215,7 +216,7 @@ internal fun AiRecordPicker(
                                     if (messages.isEmpty()) Text("还没有可显示的消息", style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
                                     messages.takeLast(2).forEach { message ->
-                                        Text(if (message.role == "user") "你" else "Codex", style = MaterialTheme.typography.labelSmall,
+                                        Text(if (message.role == "user") "你" else agentLabel, style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp))
                                         Text(message.content, style = MaterialTheme.typography.bodySmall, maxLines = 3,
                                             overflow = TextOverflow.Ellipsis)
@@ -239,7 +240,7 @@ internal fun AiRecordPicker(
                                 val page = api.aiRecordCandidates(sessionId, cursor, expectedQuery.trim())
                                 if (query == expectedQuery && refresh == expectedRefresh) {
                                     if (page.process != expectedProcess) {
-                                        error = "Codex 进程已变化，请重新选择"
+                                        error = "$agentLabel 进程已变化，请重新选择"
                                         refresh++
                                     } else {
                                         rows = (rows + page.items).distinctBy { it.id }

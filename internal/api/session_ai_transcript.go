@@ -136,7 +136,7 @@ func readAICLITranscriptSnapshot(ctx context.Context, client *sftp.Client, cli, 
 		identity = resumeID
 	}
 	if identity == "" {
-		return aiTranscriptSnapshot{}, errors.New("无法确认当前终端的 CLI 记录身份，不会自动读取同目录其他会话；Codex 可用 codex resume <具体会话ID> 后重试")
+		return aiTranscriptSnapshot{}, errors.New("无法确认当前终端的 CLI 记录身份，不会自动读取同目录其他会话；请选择当前终端的对话记录后重试")
 	}
 	cacheKey := scope + "\x00" + cli + "\x00" + directory + "\x00" + identity
 	lockValue, _ := aiTranscriptCacheLocks.LoadOrStore(cacheKey, &sync.Mutex{})
@@ -199,11 +199,22 @@ func readAICLITranscriptSnapshot(ctx context.Context, client *sftp.Client, cli, 
 		}
 	}
 	if len(candidates) == 0 {
+		// A newly launched Claude process owns its ID before Claude writes the
+		// first JSONL. That is an empty conversation, not a broken transcript.
+		if cli == "claude" && resumeID != "" {
+			return aiTranscriptSnapshot{}, errAITranscriptPending
+		}
 		return aiTranscriptSnapshot{}, errors.New("没有找到当前目录对应的 CLI resume 会话记录")
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].modified > candidates[j].modified })
 	var lastErr error
 	for _, selected := range candidates {
+		if resumeID != "" && transcriptFilenameMatchesID(selected.path, resumeID) {
+			info, statErr := client.Stat(selected.path)
+			if os.IsNotExist(statErr) || (statErr == nil && info.Size() == 0) {
+				return aiTranscriptSnapshot{}, errAITranscriptPending
+			}
+		}
 		// A process-owned file can be empty (or not created yet) before the
 		// first prompt. Its identity is known even without transcript metadata.
 		if selected.path == processRecord {
@@ -427,23 +438,29 @@ func newestDirectoryTranscript(ctx context.Context, client *sftp.Client, home, c
 	}
 	root, depth := path.Join(home, ".codex/sessions"), 3
 	if cli == "claude" {
-		root, depth = path.Join(home, ".claude/projects"), 2
+		root, depth = path.Join(home, ".claude/projects", claudeProjectFolderName(directory)), 1
 	}
 	type candidate struct {
 		path     string
 		modified int64
 	}
 	found := []candidate{}
-	_ = walkRemoteFiles(ctx, client, root, depth, func(name string, size, modified int64) bool {
-		if ctx.Err() != nil {
-			return false
-		}
-		if size <= 0 || !strings.HasSuffix(name, ".jsonl") {
+	collect := func(scanRoot string, scanDepth int) {
+		_ = walkRemoteFiles(ctx, client, scanRoot, scanDepth, func(name string, size, modified int64) bool {
+			if ctx.Err() != nil {
+				return false
+			}
+			if size <= 0 || !strings.HasSuffix(name, ".jsonl") {
+				return true
+			}
+			found = append(found, candidate{name, modified})
 			return true
-		}
-		found = append(found, candidate{name, modified})
-		return true
-	})
+		})
+	}
+	collect(root, depth)
+	if cli == "claude" && len(found) == 0 {
+		collect(path.Join(home, ".claude/projects"), 2)
+	}
 	if len(found) == 0 {
 		return "", errAITranscriptPending
 	}
@@ -466,11 +483,6 @@ func newestDirectoryTranscript(ctx context.Context, client *sftp.Client, home, c
 		}
 		if err == nil && ok {
 			matched = append(matched, item)
-			// Once we already have the newest live record updated after process
-			// start, no older archive can beat it.
-			if cli != "codex" && !started.IsZero() && !time.Unix(0, item.modified).Before(started.Add(-2*time.Minute)) {
-				break
-			}
 		}
 	}
 	if len(matched) == 0 {
@@ -488,20 +500,37 @@ func newestDirectoryTranscript(ctx context.Context, client *sftp.Client, home, c
 	if cli == "codex" {
 		return "", errAIRecordChoiceRequired
 	}
-	// Several sessions share one directory. A record updated after this CLI
-	// process started belongs to it; pick the newest one even if the session
-	// later went idle for >15m or rotated within the same process.
+	// Several Claude sessions share one directory. Only return a record when the
+	// process start time leaves exactly one new candidate; choosing the newest
+	// would make two terminals running in the same folder display the same chat.
+	eligible := []candidate{}
 	if !started.IsZero() {
 		for _, item := range matched {
 			if !time.Unix(0, item.modified).Before(started.Add(-2 * time.Minute)) {
-				return item.path, nil
+				eligible = append(eligible, item)
 			}
 		}
+		if len(eligible) == 1 {
+			return eligible[0].path, nil
+		}
+		if len(eligible) > 1 {
+			return "", errAIRecordChoiceRequired
+		}
 	}
-	// Without a start time, only a record still being appended right now is
-	// attributable to the running CLI.
-	if time.Since(time.Unix(0, matched[0].modified)) < 15*time.Minute {
-		return matched[0].path, nil
+	// Without a start time, only one recently appended record is attributable
+	// to the running CLI. Multiple live records require the terminal's owner to
+	// choose the source rather than silently sharing one conversation.
+	recent := []candidate{}
+	for _, item := range matched {
+		if time.Since(time.Unix(0, item.modified)) < 15*time.Minute {
+			recent = append(recent, item)
+		}
+	}
+	if len(recent) == 1 {
+		return recent[0].path, nil
+	}
+	if len(recent) > 1 {
+		return "", errAIRecordChoiceRequired
 	}
 	return "", errors.New("当前目录有多个 CLI 会话记录，请先 resume 到具体会话")
 }
@@ -660,15 +689,15 @@ func resolveAIProcessTranscriptChoosing(ctx context.Context, client *sftp.Client
 	}
 	var chosenPath string
 	var chosenErr error = errAIRecordChoiceAbsent
-	if cli == "codex" && choose != nil && foreground == 1 {
+	if (cli == "codex" || cli == "claude") && choose != nil && foreground == 1 {
 		sort.Strings(processIDs)
 		boot, _ := read(path.Join(procRoot, "sys/kernel/random/boot_id"), 128)
 		chosenPath, chosenErr = choose(strings.TrimSpace(boot) + "|" + strings.Join(processIDs, ","))
 	}
-	// Codex 0.174 appends resume records with short-lived descriptors, so a
-	// running turn can own no open .jsonl at all. One CLI in this pane does
-	// not rule out another CLI in a different pane using the same directory.
-	// Codex therefore needs exact PID evidence or a per-process user choice.
+	// Codex 0.174 and Claude can append records with short-lived descriptors, so
+	// a running turn may own no open .jsonl. One CLI in this pane does not rule
+	// out another CLI in a different pane using the same directory, so both need
+	// exact process evidence or a per-terminal user choice.
 	if len(records) == 0 && foreground == 1 && described == 0 {
 		if cli == "agy" {
 			// A fresh Antigravity TUI holds no presence lock until its first
@@ -683,7 +712,7 @@ func resolveAIProcessTranscriptChoosing(ctx context.Context, client *sftp.Client
 				return "", errAITranscriptPending
 			}
 		}
-		if cli == "codex" && choose != nil && !errors.Is(chosenErr, errAIRecordChoiceAbsent) {
+		if (cli == "codex" || cli == "claude") && choose != nil && !errors.Is(chosenErr, errAIRecordChoiceAbsent) {
 			return chosenPath, chosenErr
 		}
 		name, pickErr := newestDirectoryTranscript(ctx, client, home, cli, directory, started)

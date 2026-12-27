@@ -4,6 +4,13 @@
 
 发布通道（自 2026-12-10 起）：服务端 `v*` 发布只提供 Docker 镜像与 Windows EXE，不再附带飞牛 `.fpk`；Android 客户端改用 `android-v*` 标签单独发布，APK 不再跟随服务端版本。下方历史版本保留发布当时的下载说明，其中 `.fpk` 与跟随服务端发布的 APK 已不再自动产出。完整规则见[发布流程](docs/release.md)。
 
+## v0.4.15 / Android v0.4.31
+
+- 修复同一目录下多个 Claude Code 终端共用同一对话记录的问题。通过 Jeex 新建 Claude 会话时现在会生成唯一 `--session-id`，每个终端从第一条消息起绑定自己的 JSONL。
+- 对已在运行或手工启动的 Claude 会话，服务端不再按“最新文件”猜测；同目录存在多个近期记录时，会在当前终端启用 Claude 对话记录选择，并支持搜索、预览和按进程保存选择。
+- Claude 新会话在首条消息写入前按待开始对话处理，不阻断输入框。Android 的对话记录入口和选择弹窗同时支持 Codex 与 Claude Code。
+- 服务端可更新至 `ghcr.io/ttyob/jeex-terminal:0.4.15`（amd64 / arm64）；Windows 下载 `jeex-terminal-windows-gui-amd64-v0.4.15.exe`；Android 下载 `jeex-terminal-0.4.31-release.apk`。
+
 ## v0.4.14 / Android v0.4.30
 
 - 修复安卓 Codex 消息正文已经进入 TUI、但只产生一个换行而没有提交的问题。终端输入框现在把粘贴内容合并为一个完整输入帧，并在服务端确认正文已写入 PTY 后，再单独发送 Enter；连接断开或服务端拒绝写入时会保留草稿并提示重试。

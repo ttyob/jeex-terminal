@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +20,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-var errAIRecordChoiceRequired = errors.New("同目录有多个 Codex 对话，请选择当前终端正在使用的对话")
+var errAIRecordChoiceRequired = errors.New("同目录有多个 Agent 对话，请选择当前终端正在使用的对话")
 var errAIRecordChoiceAbsent = errors.New("no manual record choice")
 
 type codexRecordCandidate struct {
@@ -154,8 +155,206 @@ func codexTranscriptMetadata(file io.ReadSeeker) (id, cwd string) {
 	return "", ""
 }
 
+func claudeTranscriptMetadata(file io.ReadSeeker) (id, cwd, title string) {
+	scanner := bufio.NewScanner(io.LimitReader(file, 256<<10))
+	scanner.Buffer(make([]byte, 4096), 256<<10)
+	for scanner.Scan() {
+		var record struct {
+			Type        string          `json:"type"`
+			CWD         string          `json:"cwd"`
+			SessionID   string          `json:"sessionId"`
+			Message     json.RawMessage `json:"message"`
+			IsMeta      bool            `json:"isMeta"`
+			IsSidechain bool            `json:"isSidechain"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &record) != nil {
+			continue
+		}
+		if cwd == "" && record.CWD != "" {
+			cwd = record.CWD
+		}
+		if id == "" && record.SessionID != "" {
+			id = record.SessionID
+		}
+		if title != "" || record.Type != "user" || record.IsMeta || record.IsSidechain || len(record.Message) == 0 {
+			continue
+		}
+		var message map[string]any
+		if json.Unmarshal(record.Message, &message) != nil {
+			continue
+		}
+		text := strings.TrimSpace(transcriptText(message["content"], "user"))
+		if text != "" && !strings.HasPrefix(text, "<") {
+			runes := []rune(text)
+			title = string(runes[:min(200, len(runes))])
+		}
+		if id != "" && cwd != "" && title != "" {
+			break
+		}
+	}
+	return id, cwd, title
+}
+
+func claudeProjectFolderName(directory string) string {
+	var name strings.Builder
+	for _, r := range path.Clean(directory) {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' {
+			name.WriteRune(r)
+		} else {
+			name.WriteByte('-')
+		}
+	}
+	return name.String()
+}
+
+// queryClaudeRecordCandidates lists only direct session JSONL files, never the
+// nested subagent transcripts. Claude does not keep a title database, so the
+// first user message supplies a bounded, local-only label.
+func queryClaudeRecordCandidates(ctx context.Context, files *sftp.Client, home, cwd, id, cursor, query string) (codexRecordCandidates, error) {
+	type candidate struct {
+		path     string
+		id       string
+		title    string
+		modified int64
+	}
+	projectsRoot := path.Join(home, ".claude/projects")
+	root := path.Join(projectsRoot, claudeProjectFolderName(cwd))
+	filesByTime := []struct {
+		path     string
+		modified int64
+	}{}
+	collect := func(scanRoot string, depth int, directOnly bool) {
+		_ = walkRemoteFiles(ctx, files, scanRoot, depth, func(name string, size, modified int64) bool {
+			if ctx.Err() != nil {
+				return false
+			}
+			if directOnly && path.Dir(name) != scanRoot {
+				return true
+			}
+			if size <= 0 || size > 512<<20 || !strings.HasSuffix(name, ".jsonl") {
+				return true
+			}
+			stem := strings.TrimSuffix(path.Base(name), ".jsonl")
+			if parsed, err := uuid.Parse(stem); err != nil || parsed.String() != stem {
+				return true
+			}
+			filesByTime = append(filesByTime, struct {
+				path     string
+				modified int64
+			}{path: path.Clean(name), modified: modified})
+			return true
+		})
+	}
+	collect(root, 1, true)
+	if len(filesByTime) == 0 {
+		// Older Claude versions encoded project names differently. Fall back to
+		// the flat session scan, while still rejecting nested subagent records.
+		collect(projectsRoot, 2, false)
+	}
+	sort.Slice(filesByTime, func(i, j int) bool { return filesByTime[i].modified > filesByTime[j].modified })
+	// Candidate pages are an explicit user action, but still bound the number of
+	// remote files inspected when an account has years of Claude history.
+	if len(filesByTime) > 200 {
+		filesByTime = filesByTime[:200]
+	}
+	matched := []candidate{}
+	var lastErr error
+	for _, item := range filesByTime {
+		if ctx.Err() != nil {
+			return codexRecordCandidates{}, ctx.Err()
+		}
+		stem := strings.TrimSuffix(path.Base(item.path), ".jsonl")
+		if id != "" && stem != id {
+			continue
+		}
+		file, err := files.Open(item.path)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		sessionID, recordCWD, title := claudeTranscriptMetadata(file)
+		file.Close()
+		if sessionID == "" {
+			sessionID = stem
+		}
+		if sessionID != stem || recordCWD == "" || path.Clean(recordCWD) != path.Clean(cwd) {
+			continue
+		}
+		matched = append(matched, candidate{path: item.path, id: stem, title: title, modified: item.modified})
+		if id != "" {
+			break
+		}
+	}
+	if len(matched) == 0 && lastErr != nil {
+		return codexRecordCandidates{}, lastErr
+	}
+	sort.Slice(matched, func(i, j int) bool {
+		if matched[i].modified == matched[j].modified {
+			return matched[i].id > matched[j].id
+		}
+		return matched[i].modified > matched[j].modified
+	})
+	cursorModified := int64(0)
+	cursorID := ""
+	if cursor != "" {
+		var values []json.RawMessage
+		if err := json.Unmarshal([]byte(cursor), &values); err != nil || len(values) != 2 ||
+			json.Unmarshal(values[0], &cursorModified) != nil || json.Unmarshal(values[1], &cursorID) != nil {
+			return codexRecordCandidates{}, errors.New("invalid Claude record cursor")
+		}
+	}
+	needle := strings.ToLower(strings.TrimSpace(query))
+	filtered := make([]candidate, 0, len(matched))
+	for _, item := range matched {
+		if cursor != "" && (item.modified > cursorModified || item.modified == cursorModified && item.id >= cursorID) {
+			continue
+		}
+		if needle != "" && !strings.Contains(strings.ToLower(item.title+" "+item.id), needle) {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	page := filtered
+	next := ""
+	if len(page) > 30 {
+		page = page[:30]
+		next = string(mustJSON([]any{page[len(page)-1].modified, page[len(page)-1].id}))
+	}
+	result := codexRecordCandidates{Items: make([]codexRecordCandidate, 0, len(page)), Next: next}
+	for _, item := range page {
+		result.Items = append(result.Items, codexRecordCandidate{ID: item.id, Title: item.title, UpdatedAt: time.Unix(0, item.modified).Unix(), Path: item.path})
+	}
+	return result, nil
+}
+
+func mustJSON(value any) []byte {
+	data, _ := json.Marshal(value)
+	return data
+}
+
+func claudeRecordChoicePathValid(files *sftp.Client, home, name string) bool {
+	root := path.Clean(path.Join(home, ".claude", "projects"))
+	clean := path.Clean(name)
+	stem := strings.TrimSuffix(path.Base(clean), ".jsonl")
+	parsed, parseErr := uuid.Parse(stem)
+	if parseErr != nil || parsed.String() != stem || !strings.HasPrefix(clean, root+"/") || !strings.HasSuffix(clean, ".jsonl") {
+		return false
+	}
+	info, err := files.Stat(clean)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+		return false
+	}
+	file, err := files.Open(clean)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	id, cwd, _ := claudeTranscriptMetadata(file)
+	return (id == "" || id == stem) && path.IsAbs(path.Clean(cwd))
+}
+
 func (a *API) resolveAIRecord(ctx context.Context, files *sftp.Client, home string, meta store.TerminalSession, panePID, cli, directory string, sshClient *ssh.Client) (string, error) {
-	if cli != "codex" {
+	if cli != "codex" && cli != "claude" {
 		return resolveAIProcessTranscript(ctx, files, "/proc", home, meta.ID, panePID, cli, directory, sshClient)
 	}
 	choose := func(process string) (string, error) {
@@ -169,13 +368,23 @@ func (a *API) resolveAIRecord(ctx context.Context, files *sftp.Client, home stri
 			// choice was produced by an explicit picker selection or an exact
 			// post-send prompt match, so validate that it is a trusted rollout rather
 			// than incorrectly comparing it with the process cwd.
-			if codexRecordChoicePathValid(files, home, choice.Path) {
+			valid := codexRecordChoicePathValid(files, home, choice.Path)
+			if cli == "claude" {
+				valid = claudeRecordChoicePathValid(files, home, choice.Path)
+			}
+			if valid {
 				return choice.Path, nil
 			}
 		}
-		candidates, err := queryCodexRecordCandidates(ctx, sshClient, home, directory, "", "", "")
-		if err != nil {
-			return "", err
+		var candidates codexRecordCandidates
+		var queryErr error
+		if cli == "claude" {
+			candidates, queryErr = queryClaudeRecordCandidates(ctx, files, home, directory, "", "", "")
+		} else {
+			candidates, queryErr = queryCodexRecordCandidates(ctx, sshClient, home, directory, "", "", "")
+		}
+		if queryErr != nil {
+			return "", queryErr
 		}
 		if len(candidates.Items) == 0 {
 			return "", errAITranscriptPending
@@ -198,9 +407,13 @@ func (a *API) sessionAIRecordCandidates(w http.ResponseWriter, r *http.Request) 
 	defer cancel()
 	lines, err := live.ForegroundCommandLines(ctx)
 	cli, _ := detectAICLI(lines)
-	if err != nil || cli != "codex" {
-		writeError(w, 409, "ai_cli_not_running", "当前终端没有运行 Codex")
+	if err != nil || (cli != "codex" && cli != "claude") {
+		writeError(w, 409, "ai_cli_not_running", "当前终端没有运行 Codex 或 Claude Code")
 		return
+	}
+	agentLabel := "Codex"
+	if cli == "claude" {
+		agentLabel = "Claude Code"
 	}
 	client := live.SSHClient()
 	if client == nil {
@@ -234,14 +447,20 @@ func (a *API) sessionAIRecordCandidates(w http.ResponseWriter, r *http.Request) 
 	}
 	directory, err := foregroundCLIDirectory(ctx, files, "/proc", pane, cli)
 	if err != nil {
-		writeError(w, 409, "ai_process_changed", "无法确认当前 Codex 工作目录")
+		writeError(w, 409, "ai_process_changed", "无法确认当前 "+agentLabel+" 工作目录")
 		return
 	}
 	process := ""
 	resolved, resolveErr := resolveAIProcessTranscriptChoosing(ctx, files, "/proc", home, meta.ID, pane, cli, directory, func(key string) (string, error) { process = key; return "", errAIRecordChoiceAbsent }, client)
 	if process == "" {
-		writeError(w, 409, "ai_process_changed", "无法确认唯一的前台 Codex 进程")
+		writeError(w, 409, "ai_process_changed", "无法确认唯一的前台 "+agentLabel+" 进程")
 		return
+	}
+	queryCandidates := func(queryID, queryCursor, search string) (codexRecordCandidates, error) {
+		if cli == "claude" {
+			return queryClaudeRecordCandidates(ctx, files, home, directory, queryID, queryCursor, search)
+		}
+		return queryCodexRecordCandidates(ctx, client, home, directory, queryID, queryCursor, search)
 	}
 	if r.Method == http.MethodPost {
 		var input struct {
@@ -252,14 +471,14 @@ func (a *API) sessionAIRecordCandidates(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		if input.Process != process {
-			writeError(w, 409, "ai_process_changed", "Codex 进程已变化，请刷新后重新选择")
+			writeError(w, 409, "ai_process_changed", agentLabel+" 进程已变化，请刷新后重新选择")
 			return
 		}
 		if parsed, parseErr := uuid.Parse(input.ID); parseErr != nil || parsed.String() != input.ID {
 			writeError(w, 400, "invalid_record", "对话 ID 无效")
 			return
 		}
-		page, queryErr := queryCodexRecordCandidates(ctx, client, home, directory, input.ID, "", "")
+		page, queryErr := queryCandidates(input.ID, "", "")
 		if queryErr != nil || len(page.Items) != 1 {
 			writeError(w, 404, "record_not_found", "当前目录已找不到这条对话，请刷新后重试")
 			return
@@ -283,7 +502,7 @@ func (a *API) sessionAIRecordCandidates(w http.ResponseWriter, r *http.Request) 
 		check := ""
 		_, _ = resolveAIProcessTranscriptChoosing(ctx, files, "/proc", home, meta.ID, pane, cli, directory, func(key string) (string, error) { check = key; return "", errAIRecordChoiceAbsent }, client)
 		if check != process {
-			writeError(w, 409, "ai_process_changed", "Codex 进程已变化，请重新选择")
+			writeError(w, 409, "ai_process_changed", agentLabel+" 进程已变化，请重新选择")
 			return
 		}
 		if err = a.store.SaveAIRecordChoice(meta.UserID, meta.ID, store.AIRecordChoice{Process: process, Path: candidate.Path}); err != nil {
@@ -298,7 +517,7 @@ func (a *API) sessionAIRecordCandidates(w http.ResponseWriter, r *http.Request) 
 			writeError(w, 400, "invalid_record", "对话 ID 无效")
 			return
 		}
-		page, queryErr := queryCodexRecordCandidates(ctx, client, home, directory, id, "", "")
+		page, queryErr := queryCandidates(id, "", "")
 		if queryErr != nil || len(page.Items) != 1 {
 			writeError(w, 404, "record_not_found", "当前目录已找不到这条对话")
 			return
@@ -331,15 +550,16 @@ func (a *API) sessionAIRecordCandidates(w http.ResponseWriter, r *http.Request) 
 		writeError(w, 400, "invalid_query", "搜索条件过长")
 		return
 	}
-	page, err := queryCodexRecordCandidates(ctx, client, home, directory, "", cursor, query)
+	page, err := queryCandidates("", cursor, query)
 	if err != nil {
-		writeError(w, 502, "records_unavailable", "读取 Codex 对话列表失败，请刷新重试")
+		writeError(w, 502, "records_unavailable", "读取 "+agentLabel+" 对话列表失败，请刷新重试")
 		return
 	}
 	page.Process = process
 	choice, _ := a.store.AIRecordChoice(meta.UserID, meta.ID)
+	resumeID := resumeSessionID(lines, cli)
 	for _, item := range page.Items {
-		if item.Path == resolved || (choice.Process == process && item.Path == choice.Path) {
+		if (resumeID != "" && item.ID == resumeID) || item.Path == resolved || (choice.Process == process && item.Path == choice.Path) {
 			page.Selected = item.ID
 		}
 	}

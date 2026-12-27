@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -170,7 +171,7 @@ func writeTranscriptFixture(t *testing.T, home, cli, id string, modified time.Ti
 	name := filepath.Join(home, ".codex/sessions/2026/12/03", "rollout-2026-12-03-"+id+".jsonl")
 	content := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q,\"cwd\":\"/project\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":%q,\"last_agent_message\":%q}}\n", id, id, id)
 	if cli == "claude" {
-		name = filepath.Join(home, ".claude/projects/project", id+".jsonl")
+		name = filepath.Join(home, ".claude/projects", claudeProjectFolderName("/project"), id+".jsonl")
 		content = fmt.Sprintf("{\"type\":\"assistant\",\"cwd\":\"/project\",\"sessionId\":%q,\"uuid\":%q,\"message\":{\"content\":%q}}\n", id, id, id)
 	}
 	if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
@@ -205,6 +206,36 @@ func TestAITranscriptExplicitResumeOverridesCachedRecord(t *testing.T) {
 				t.Fatalf("changed resume selected=%q err=%v", selected, err)
 			}
 		})
+	}
+}
+
+func TestClaudeExplicitSessionIDDisambiguatesSameDirectory(t *testing.T) {
+	client, home := transcriptTestClient(t)
+	firstID := "11111111-1111-4111-8111-111111111111"
+	secondID := "22222222-2222-4222-8222-222222222222"
+	first := writeTranscriptFixture(t, home, "claude", firstID, time.Now().Add(-time.Minute))
+	second := writeTranscriptFixture(t, home, "claude", secondID, time.Now())
+	if first == second {
+		t.Fatal("fixtures unexpectedly share a transcript")
+	}
+	messages, selected, _, err := readAICLITranscript(
+		context.Background(), client, "claude", "/project", t.Name(), filepath.Base(second),
+		[]string{"claude --session-id " + firstID + " --dangerously-skip-permissions"},
+	)
+	if err != nil || selected != first || len(messages) != 1 || messages[0].Content != firstID {
+		t.Fatalf("selected=%q messages=%+v err=%v", selected, messages, err)
+	}
+}
+
+func TestClaudeExplicitSessionIDIsPendingBeforeFirstPrompt(t *testing.T) {
+	client, _ := transcriptTestClient(t)
+	sessionID := "33333333-3333-4333-8333-333333333333"
+	_, selected, _, err := readAICLITranscript(
+		context.Background(), client, "claude", "/project", t.Name(), "",
+		[]string{"claude --session-id " + sessionID + " --dangerously-skip-permissions"},
+	)
+	if !errors.Is(err, errAITranscriptPending) || selected != "" {
+		t.Fatalf("selected=%q err=%v", selected, err)
 	}
 }
 

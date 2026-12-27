@@ -1991,6 +1991,7 @@ private fun AiConversationState.ConversationContent(
 
     if (recordPickerOpen) {
         AiRecordPicker(api, sessionId, session.name,
+            agentLabel = if (info?.cli == "claude") "Claude" else "Codex",
             onDismiss = { recordPickerOpen = false },
             onSelected = {
                 wsSocket?.stop()
@@ -2074,7 +2075,7 @@ private fun AiConversationState.ConversationContent(
             } else null,
             onAccountQuotaClick = if (cli == "agy") { { controlsOpen = true } } else null,
             onConfirmation = if (confirmation.waiting) { { confirmation.open() } } else null,
-            onSelectRecord = if (cli == "codex") { { recordPickerOpen = !recordPickerOpen } } else null,
+            onSelectRecord = if (cli == "codex" || cli == "claude") { { recordPickerOpen = !recordPickerOpen } } else null,
             recordPickerExpanded = recordPickerOpen,
             recordChoiceNeeded = recordChoiceNeeded,
         )

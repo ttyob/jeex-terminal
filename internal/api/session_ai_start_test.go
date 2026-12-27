@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func TestAILaunchToolsRequireMarkedAbsoluteExecutable(t *testing.T) {
@@ -41,7 +43,21 @@ func TestAILaunchCommandPreservesDirectoryAndArguments(t *testing.T) {
 				}
 			}
 			output, err := run.CombinedOutput()
-			if err != nil || string(output) != dir+"\n"+test.env+"\n"+test.flag+"\n" {
+			lines := strings.Split(strings.TrimSuffix(string(output), "\n"), "\n")
+			expected := []string{dir, test.env}
+			if test.cli == "claude" {
+				if len(lines) != 5 || lines[2] != "--session-id" {
+					t.Fatalf("output=%q error=%v", output, err)
+				}
+				parsed, parseErr := uuid.Parse(lines[3])
+				if parseErr != nil || parsed.String() != lines[3] {
+					t.Fatalf("invalid Claude session ID %q: %v", lines[3], parseErr)
+				}
+				expected = append(expected, lines[2], lines[3], test.flag)
+			} else {
+				expected = append(expected, test.flag)
+			}
+			if err != nil || strings.Join(lines, "\n") != strings.Join(expected, "\n") {
 				t.Fatalf("output=%q error=%v", output, err)
 			}
 		})

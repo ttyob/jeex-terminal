@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
@@ -60,7 +61,9 @@ func aiLaunchCommand(cli, executable, directory string) (string, error) {
 	var command string
 	switch cli {
 	case "claude":
-		command = "IS_SANDBOX=1 " + shellQuote(executable) + " --dangerously-skip-permissions"
+		// A fresh terminal gets its own Claude session ID. Without this, several
+		// Claude processes in one directory all look like the newest JSONL file.
+		command = "IS_SANDBOX=1 " + shellQuote(executable) + " --session-id " + uuid.NewString() + " --dangerously-skip-permissions"
 	case "codex":
 		command = shellQuote(executable) + " --dangerously-bypass-approvals-and-sandbox"
 	case "agy":

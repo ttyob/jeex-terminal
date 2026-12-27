@@ -135,3 +135,15 @@ func TestNewestDirectoryTranscriptRejectsTimestampInference(t *testing.T) {
 		t.Fatalf("ambiguous idle records accepted without a start time; older=%q", older)
 	}
 }
+
+func TestNewestDirectoryTranscriptRequiresClaudeChoiceForRecentDuplicates(t *testing.T) {
+	client, home := transcriptTestClient(t)
+	firstID := "11111111-1111-4111-8111-111111111111"
+	secondID := "22222222-2222-4222-8222-222222222222"
+	writeTranscriptFixture(t, home, "claude", firstID, time.Now().Add(-time.Minute))
+	writeTranscriptFixture(t, home, "claude", secondID, time.Now())
+	selected, err := newestDirectoryTranscript(context.Background(), client, home, "claude", "/project", time.Now().Add(-2*time.Minute))
+	if !errors.Is(err, errAIRecordChoiceRequired) || selected != "" {
+		t.Fatalf("same-directory Claude sessions must require a choice: selected=%q err=%v", selected, err)
+	}
+}
