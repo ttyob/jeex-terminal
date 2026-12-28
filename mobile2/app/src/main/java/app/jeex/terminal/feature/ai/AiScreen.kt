@@ -113,6 +113,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -469,8 +470,11 @@ fun AiScreen(
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            if (!inPip) Column {
-                Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+            if (!inPip) Column(Modifier.background(MaterialTheme.colorScheme.background)) {
+                Spacer(Modifier
+                    .windowInsetsTopHeight(WindowInsets.statusBars)
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background))
                 if (showSessions) {
                     SessionListTopBar(
                         sessionCount = usableIds.size,
@@ -625,6 +629,10 @@ fun AiScreen(
 @Composable
 private fun SessionListTopBar(sessionCount: Int, onBack: () -> Unit, onRefresh: () -> Unit, onCreate: (() -> Unit)? = null) {
     TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.background,
+            scrolledContainerColor = MaterialTheme.colorScheme.background,
+        ),
         windowInsets = WindowInsets(0, 0, 0, 0),
         navigationIcon = {
             IconButton(onClick = onBack) {
@@ -673,7 +681,11 @@ private fun ConversationTopBar(
 ) {
     val pip = LocalSessionPictureInPicture.current
     TopAppBar(
-        modifier = modifier,
+        modifier = modifier.background(MaterialTheme.colorScheme.background),
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.background,
+            scrolledContainerColor = MaterialTheme.colorScheme.background,
+        ),
         windowInsets = WindowInsets(0, 0, 0, 0),
         navigationIcon = {
             IconButton(onClick = onBack) {
