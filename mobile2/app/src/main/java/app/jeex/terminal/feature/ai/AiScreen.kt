@@ -948,7 +948,6 @@ private class AiConversationState(initialInfo: AiInfo) {
     var appliedEffort by mutableStateOf("")
     var appliedAt by mutableStateOf(0L)
     var editingQueuedTask by mutableStateOf<QueuedAiTask?>(null)
-    var showSynced by mutableStateOf(false)
     var composerInsert by mutableStateOf<AiComposerInsert?>(null)
     private var composerInsertSeq by mutableIntStateOf(0)
 
@@ -1127,9 +1126,10 @@ private fun AiConversationState.ConversationContent(
             pendingSendIsSlash = false
         } else {
             // The HTTP write succeeded, but no authoritative transcript echo has
-            // arrived. Stop claiming that the Agent is executing while keeping the
-            // delivered local bubble and the visible synchronization warning.
+            // arrived. Keep the delivered local bubble and surface the uncertainty
+            // without adding another persistent status row above the transcript.
             pendingSendTimedOut = true
+            Toast.makeText(context, "消息已投递，正在等待 Agent 记录同步", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -2023,13 +2023,16 @@ private fun AiConversationState.ConversationContent(
 
     var composerHeightPx by remember { mutableStateOf(0) }
     val composerHeightDp = with(density) { composerHeightPx.toDp() }.coerceAtLeast(108.dp)
-    LaunchedEffect(active, connectionVerified, catchingUp) {
-        showSynced = active && connectionVerified && !catchingUp
-        if (showSynced) {
-            delay(1_000)
-            showSynced = false
-        }
+    val currentQuestionIndex by remember(messages, listState) {
+        derivedStateOf { aiCurrentQuestionIndex(messages, listState.firstVisibleItemIndex) }
     }
+    val currentQuestion = currentQuestionIndex
+        ?.let { messages.getOrNull(it)?.content }
+        ?.let(::aiQuestionSummary)
+        ?.takeIf { it.isNotBlank() }
+    val conversationLoading = loading || catchingUp || (
+        sessionVerified && !connectionVerified && error == null && entryError == null && !recordChoiceNeeded
+    )
 
     val inPip = LocalSessionPictureInPicture.current?.active == true
     if (inPip) {
@@ -2066,6 +2069,7 @@ private fun AiConversationState.ConversationContent(
             info = info,
             turnState = effectiveTurnState,
             runningSince = runningSince,
+            loading = conversationLoading,
             usage = sessionUsage,
             onDirectoryClick = onOpenFiles?.let { open ->
                 { open(info?.directory.orEmpty()) }
@@ -2079,40 +2083,19 @@ private fun AiConversationState.ConversationContent(
             recordPickerExpanded = recordPickerOpen,
             recordChoiceNeeded = recordChoiceNeeded,
         )
-        // Reserve this line so connecting/retrying never shifts the transcript.
-        Row(Modifier.fillMaxWidth().height(22.dp).padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            val status = error?.takeIf { it.isNotBlank() } ?: entryError?.takeIf { !sessionVerified && it.isNotBlank() } ?: if (!connectionVerified) {
-                if (messages.isEmpty()) "正在连接对话…" else "正在同步，显示上次内容"
-            } else if (catchingUp) "正在追赶最新记录…"
-            else if (pendingSendTimedOut) "消息已投递，等待 Agent 记录同步"
-            else if (showSynced) "已同步最新内容" else ""
-            AnimatedContent(
-                targetState = status,
-                transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
-                label = "conversationSyncStatus",
-            ) { text ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (text.isNotBlank()) {
-                        if (text == "已同步最新内容") {
-                            Icon(Icons.Rounded.Check, contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(13.dp))
-                            Spacer(Modifier.width(6.dp))
-                        } else if (error == null && (!connectionVerified || catchingUp)) {
-                            CircularProgressIndicator(Modifier.size(11.dp), strokeWidth = 1.5.dp)
-                            Spacer(Modifier.width(6.dp))
-                        }
-                        Text(text, style = MaterialTheme.typography.labelSmall,
-                            color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
+        currentQuestion?.let { question ->
+            ConversationQuestionBar(question = question) {
+                val index = currentQuestionIndex ?: return@ConversationQuestionBar
+                historyBrowsing = true
+                followOutput = false
+                forceScrollBottom = false
+                scope.launch { listState.animateScrollToItem(index) }
             }
         }
 
         Box(Modifier.fillMaxWidth().weight(1f)) {
             when {
-                loading && messages.isEmpty() -> ConversationSkeleton(
+                loading && messages.isEmpty() -> Box(
                     Modifier.fillMaxSize().padding(bottom = composerHeightDp),
                 )
 
@@ -2530,6 +2513,7 @@ private fun ConversationHeader(
     info: AiInfo?,
     turnState: String,
     runningSince: Long,
+    loading: Boolean,
     usage: AiSessionUsage? = null,
     onDirectoryClick: (() -> Unit)? = null,
     onUsageClick: (() -> Unit)? = null,
@@ -2582,6 +2566,14 @@ private fun ConversationHeader(
                     Icon(Icons.Rounded.ExpandMore, contentDescription = null,
                         tint = if (recordChoiceNeeded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 2.dp).size(16.dp).rotate(arrowRotation))
+                }
+                if (loading) {
+                    Spacer(Modifier.width(4.dp))
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(10.dp),
+                        strokeWidth = 1.2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
             }
             val directory = info?.directory?.takeIf { it.isNotBlank() }
@@ -2682,6 +2674,43 @@ private fun ConversationHeader(
             IconButton(onClick = open) {
                 Icon(Icons.Rounded.Terminal, contentDescription = "终端确认", modifier = Modifier.size(20.dp))
             }
+        }
+    }
+}
+
+@Composable
+private fun ConversationQuestionBar(
+    question: String,
+    onClick: () -> Unit,
+) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .clickable(role = Role.Button, onClick = onClick)
+                .semantics { contentDescription = "回到当前问题开头" }
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "^",
+                color = MaterialTheme.colorScheme.primary,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                lineHeight = 12.sp,
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = question,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 10.sp,
+                lineHeight = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

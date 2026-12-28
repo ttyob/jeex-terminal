@@ -120,6 +120,32 @@ class AiConversationPresentationTest {
         assertEquals("", aiPreviousUserPrompt(messages, "u1"))
     }
 
+    @Test
+    fun currentQuestionTracksTheAnswerReadForLongTranscripts() {
+        val messages = listOf(
+            AiMessage(id = "u1", role = "user", content = "first question"),
+            AiMessage(id = "a1", role = "assistant", content = "first answer"),
+            AiMessage(id = "u2", role = "user", content = "second question"),
+            AiMessage(id = "a2", role = "assistant", content = "second answer"),
+        )
+        assertEquals(0, aiCurrentQuestionIndex(messages, 0))
+        assertEquals(0, aiCurrentQuestionIndex(messages, 1))
+        assertEquals(2, aiCurrentQuestionIndex(messages, 2))
+        assertEquals(2, aiCurrentQuestionIndex(messages, 3))
+        assertEquals(2, aiCurrentQuestionIndex(messages, 99))
+        assertNull(aiCurrentQuestionIndex(listOf(AiMessage(id = "a", role = "assistant", content = "answer")), 0))
+    }
+
+    @Test
+    fun stickyQuestionIsOneLineWithoutChangingMarkdownText() {
+        assertEquals(
+            "first line second line",
+            aiQuestionSummary("  first line\n\n second line  "),
+        )
+        assertEquals("short", aiQuestionSummary("short", maxChars = 5))
+        assertEquals("", aiQuestionSummary("   \n  ", maxChars = 5))
+    }
+
     private fun frame(vararg ids: String, generation: String = "source", catchingUp: Boolean = false) = AiStream(
         changed = true, generation = generation, messages = rows(*ids), catchingUp = catchingUp,
         record = "record", signature = ids.joinToString(),

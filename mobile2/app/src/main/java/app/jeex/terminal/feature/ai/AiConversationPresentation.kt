@@ -43,6 +43,29 @@ internal fun aiPreviousUserPrompt(messages: List<AiMessage>, messageId: String):
     return messages.subList(0, index).lastOrNull { it.role.equals("user", ignoreCase = true) }?.content.orEmpty()
 }
 
+/** The user turn whose answer contains the first visible transcript row. */
+internal fun aiCurrentQuestionIndex(messages: List<AiMessage>, firstVisibleIndex: Int): Int? {
+    if (messages.isEmpty()) return null
+    val start = firstVisibleIndex.coerceIn(0, messages.lastIndex)
+    for (index in start downTo 0) {
+        if (messages[index].role.equals("user", ignoreCase = true)) return index
+    }
+    return null
+}
+
+/** Sticky question copy is deliberately one line and has no sequence number. */
+internal fun aiQuestionSummary(content: String, maxChars: Int = 180): String {
+    if (maxChars <= 0) return ""
+    val flattened = content
+        .lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .joinToString(" ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    return flattened.take(maxChars)
+}
+
 /** Fold every frame in order. Dropping all but the last delta would lose text,
  * and a usage-only frame must not discard the preceding activities/messages. */
 internal fun prepareAiConversationStreamBatch(
