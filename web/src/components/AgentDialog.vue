@@ -145,16 +145,37 @@ type AgentConversation = {
 };
 const maxAgentHistoryMessages = 40;
 const maxAgentMessageBytes = 32000;
-const initialAgentRenderCount = 60;
-const agentRenderBatchSize = 60;
+const initialAgentRenderCount = 30;
+const agentRenderBatchSize = 30;
+const initialAgentRenderChars = 80_000;
+const agentRenderCharStep = 80_000;
+const agentMarkdownCharLimit = 12_000;
+const agentPersistDelayMs = 400;
+const agentPersistMaxChars = 2_000_000;
+const agentPersistMaxMessages = 100;
 const maxAgentMarkdownCacheEntries = 300;
 const agentTruncationMarker = "\n\n[内容过长，已截断]";
 const agentTextEncoder = new TextEncoder();
+const agentTextDecoder = new TextDecoder();
 const chatMessages = ref<AgentChatMessage[]>([]);
 const chatRenderCount = ref(initialAgentRenderCount);
-const renderedChatMessages = computed(() => chatMessages.value.slice(-chatRenderCount.value));
+const chatRenderChars = ref(initialAgentRenderChars);
+const renderedChatMessages = computed(() => {
+  const start = Math.max(0, chatMessages.value.length - chatRenderCount.value);
+  const visible: AgentChatMessage[] = [];
+  let chars = 0;
+  for (let index = chatMessages.value.length - 1; index >= start; index--) {
+    const message = chatMessages.value[index];
+    const nextChars = message.content.length;
+    if (visible.length > 0 && chars + nextChars > chatRenderChars.value) break;
+    visible.unshift(message);
+    chars += nextChars;
+  }
+  return visible;
+});
 const hiddenChatMessageCount = computed(() => Math.max(0, chatMessages.value.length - renderedChatMessages.value.length));
 const markdownCache = new Map<string, { content: string; html: string }>();
+let persistConversationsTimer: number | undefined;
 const chatHistory = ref<AgentHistoryMessage[]>([]);
 const commandProposals = ref<AgentCommandProposal[]>([]);
 const expandedResultIDs = ref<Set<string>>(new Set());
@@ -234,16 +255,20 @@ watch(
     clearCommandFollowupTimer();
     closeAgentSocket();
     if (!open || !props.host) {
+      flushPersistedConversations();
       window.removeEventListener("keydown", handleWindowKeydown);
+      window.removeEventListener("pagehide", flushPersistedConversations);
       return;
     }
     resetWindowRect();
     window.addEventListener("keydown", handleWindowKeydown);
+    window.addEventListener("pagehide", flushPersistedConversations);
     chatInput.value = "";
-    quotedSelection.value = props.quotedText?.trim() || "";
+    quotedSelection.value = truncateAgentMessage(props.quotedText?.trim() || "");
     historyOpen.value = false;
     chatMessages.value = [];
     chatRenderCount.value = initialAgentRenderCount;
+    chatRenderChars.value = initialAgentRenderChars;
     chatHistory.value = [];
     commandProposals.value = [];
     expandedResultIDs.value = new Set();
@@ -278,7 +303,7 @@ watch(
   () => props.quoteSeq,
   async () => {
     if (!props.modelValue) return;
-    const text = props.quotedText?.trim() || "";
+    const text = truncateAgentMessage(props.quotedText?.trim() || "");
     if (!text) return;
     quotedSelection.value = text;
     await nextTick();
@@ -328,9 +353,9 @@ watch(
 );
 
 watch(
-  [chatMessages, commandProposals, chatting],
+  [() => chatMessages.value.length, () => commandProposals.value.length, chatting],
   () => scheduleChatScroll(),
-  { deep: true, flush: "post" },
+  { flush: "post" },
 );
 
 watch(historyOpen, () => scheduleChatScroll());
@@ -339,10 +364,12 @@ watch([selectedModel, reasoningEffort, permissionLevel], persistAgentPreferences
 watch(permissionLevel, applyPermissionLevelToPendingCommands);
 
 onBeforeUnmount(() => {
+  flushPersistedConversations();
   stopPointerInteraction();
   clearCommandFollowupTimer();
   closeAgentSocket();
   window.removeEventListener("keydown", handleWindowKeydown);
+  window.removeEventListener("pagehide", flushPersistedConversations);
   if (chatScrollFrame !== undefined) cancelAnimationFrame(chatScrollFrame);
 });
 
@@ -1177,29 +1204,42 @@ function agentMessageByteLength(content: string) {
 
 function truncateAgentMessage(content: string) {
   const trimmed = content.trim();
-  if (agentMessageByteLength(trimmed) <= maxAgentMessageBytes) return trimmed;
+  const encoded = agentTextEncoder.encode(trimmed);
+  if (encoded.length <= maxAgentMessageBytes) return trimmed;
   const budget = maxAgentMessageBytes - agentMessageByteLength(agentTruncationMarker);
   const headBudget = Math.floor(budget * 0.75);
   const tailBudget = budget - headBudget;
-  let head = "";
-  let headBytes = 0;
-  for (const character of trimmed) {
-    const bytes = agentMessageByteLength(character);
-    if (headBytes + bytes > headBudget) break;
-    head += character;
-    headBytes += bytes;
+  const head = agentTextDecoder.decode(encoded.subarray(0, headBudget)).replace(/\uFFFD+$/u, "");
+  const tail = agentTextDecoder.decode(encoded.subarray(encoded.length - tailBudget)).replace(/^\uFFFD+/u, "");
+  return head + agentTruncationMarker + tail;
+}
+
+function normalizeAgentChatMessages(value: unknown): AgentChatMessage[] {
+  if (!Array.isArray(value)) return [];
+  const messages: AgentChatMessage[] = [];
+  for (const item of value.slice(-200)) {
+    if (!item || typeof item !== "object") continue;
+    const role = String((item as { role?: unknown }).role || "");
+    if (role !== "user" && role !== "assistant" && role !== "result") continue;
+    const content = String((item as { content?: unknown }).content || "").trim();
+    if (!content) continue;
+    messages.push({
+      id: String((item as { id?: unknown }).id || messageID()),
+      role,
+      content: limitAgentMessageContent(content),
+      ...(typeof (item as { success?: unknown }).success === "boolean"
+        ? { success: (item as { success: boolean }).success }
+        : {}),
+      ...(typeof (item as { reason?: unknown }).reason === "string"
+        ? { reason: (item as { reason: string }).reason }
+        : {}),
+    });
   }
-  const characters = Array.from(trimmed);
-  const tail: string[] = [];
-  let tailBytes = 0;
-  for (let index = characters.length - 1; index >= 0; index--) {
-    const character = characters[index];
-    const bytes = agentMessageByteLength(character);
-    if (tailBytes + bytes > tailBudget) break;
-    tail.unshift(character);
-    tailBytes += bytes;
-  }
-  return head + agentTruncationMarker + tail.join("");
+  return messages;
+}
+
+function limitAgentMessageContent(content: string) {
+  return content.length > maxAgentMessageBytes / 3 ? truncateAgentMessage(content) : content;
 }
 
 function normalizeAgentHistory(value: unknown): AgentHistoryMessage[] {
@@ -1245,7 +1285,9 @@ function loadConversations() {
             taskMessage: typeof item.taskMessage === "string" ? item.taskMessage : "",
             title: String(item.title || "新会话").slice(0, 80),
             updatedAt: String(item.updatedAt || new Date().toISOString()),
-            messages: Array.isArray(item.messages) ? item.messages.slice(-200) : [],
+            // Normalize only the conversation being opened. Parsing every
+            // inactive transcript here made large local histories block the UI.
+            messages: Array.isArray(item.messages) ? item.messages.slice(-200) as AgentChatMessage[] : [],
             history: normalizeAgentHistory(item.history),
             proposals: Array.isArray(item.proposals) ? item.proposals.slice(-20) : [],
           }));
@@ -1278,6 +1320,7 @@ function startConversation(closeHistory = true) {
   activeConversationID.value = conversation.id;
   chatMessages.value = [];
   chatRenderCount.value = initialAgentRenderCount;
+  chatRenderChars.value = initialAgentRenderChars;
   chatHistory.value = [];
   commandProposals.value = [];
   expandedResultIDs.value = new Set();
@@ -1296,8 +1339,9 @@ function selectConversation(id: string, closeHistory = true) {
   cancelAgentCommands();
   if (activeConversationID.value !== id) persistCurrentConversation();
   activeConversationID.value = id;
-  chatMessages.value = conversation.messages.map((item) => ({ ...item }));
+  chatMessages.value = normalizeAgentChatMessages(conversation.messages);
   chatRenderCount.value = initialAgentRenderCount;
+  chatRenderChars.value = initialAgentRenderChars;
   chatHistory.value = normalizeAgentHistory(conversation.history);
   const interrupted = ["running", "executing", "retrying", "awaiting_approval"].includes(conversation.taskState || "");
   currentTaskGoal.value = conversation.taskGoal || "";
@@ -1342,12 +1386,12 @@ function persistCurrentConversation(firstMessage = "") {
     (item) => item.id === activeConversationID.value,
   );
   if (!conversation) return;
-  conversation.messages = chatMessages.value.slice(-200).map((item) => ({ ...item }));
-  conversation.history = normalizeAgentHistory(chatHistory.value);
+  conversation.messages = chatMessages.value.slice(-200);
+  conversation.history = chatHistory.value.slice(-maxAgentHistoryMessages);
   conversation.taskGoal = currentTaskGoal.value;
   conversation.taskState = taskState.value;
   conversation.taskMessage = taskMessage.value;
-  conversation.proposals = serverTaskActive.value ? [] : commandProposals.value.slice(-20).map((item) => ({ ...item }));
+  conversation.proposals = serverTaskActive.value ? [] : commandProposals.value.slice(-20);
   if (firstMessage && conversation.title === "新会话")
     conversation.title = firstMessage.replace(/\s+/g, " ").slice(0, 80);
   conversation.updatedAt = new Date().toISOString();
@@ -1356,10 +1400,36 @@ function persistCurrentConversation(firstMessage = "") {
 }
 
 function persistConversations() {
+  if (persistConversationsTimer !== undefined) window.clearTimeout(persistConversationsTimer);
+  persistConversationsTimer = window.setTimeout(flushPersistedConversations, agentPersistDelayMs);
+}
+
+function flushPersistedConversations() {
+  if (persistConversationsTimer !== undefined) {
+    window.clearTimeout(persistConversationsTimer);
+    persistConversationsTimer = undefined;
+  }
   const key = conversationStorageKey();
   if (!key) return;
   try {
-    localStorage.setItem(key, JSON.stringify(conversations.value.slice(0, 30)));
+    const persisted: AgentConversation[] = [];
+    let usedChars = 0;
+    for (const conversation of conversations.value.slice(0, 30)) {
+      const compact: AgentConversation = {
+        ...conversation,
+        messages: conversation.messages.slice(-agentPersistMaxMessages).map((message) => ({
+          ...message,
+          content: limitAgentMessageContent(message.content),
+        })),
+        history: conversation.history.slice(-maxAgentHistoryMessages),
+        proposals: conversation.proposals.slice(-20),
+      };
+      const size = JSON.stringify(compact).length;
+      if (persisted.length > 0 && usedChars + size > agentPersistMaxChars) break;
+      persisted.push(compact);
+      usedChars += size;
+    }
+    localStorage.setItem(key, JSON.stringify(persisted));
   } catch {}
 }
 
@@ -1385,6 +1455,7 @@ async function loadEarlierMessages() {
     chatMessages.value.length,
     chatRenderCount.value + agentRenderBatchSize,
   );
+  chatRenderChars.value += agentRenderCharStep;
   await nextTick();
   if (element) element.scrollTop = previousTop + (element.scrollHeight - previousHeight);
 }
@@ -1570,6 +1641,10 @@ function resultCommand(content: string) {
                     class="agent-result-output"
                   >{{ message.content }}</pre>
                 </template>
+                <pre
+                  v-else-if="message.content.length > agentMarkdownCharLimit"
+                  class="agent-large-message"
+                >{{ message.content }}</pre>
                 <div v-else class="agent-markdown" v-html="renderMarkdown(message.id, message.content)"></div>
               </div>
             </article>
@@ -2322,6 +2397,11 @@ function resultCommand(content: string) {
   font-size: 13px;
   line-height: 1.55;
   overflow-wrap: anywhere;
+}
+.agent-large-message {
+  max-height: 360px;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 .agent-chat-message.user .agent-markdown {
   border-radius: 9px 4px 9px 9px;

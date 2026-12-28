@@ -169,6 +169,11 @@ try {
     await submit('断线任务')
     await page.waitForFunction(() => document.querySelector('.agent-task-status')?.dataset.state === 'interrupted')
     assert.equal(requests.filter(r => r.type === 'run').length, count + 1, 'lost command result is not automatically retried')
+    await page.waitForFunction(() => {
+      const raw = localStorage.getItem('velin-agent-conversations:approval-host')
+      if (!raw) return false
+      return JSON.parse(raw)[0]?.taskState === 'interrupted'
+    })
     const persisted = await page.evaluate(() => JSON.parse(localStorage.getItem('velin-agent-conversations:approval-host'))[0])
     assert.equal(persisted.taskState, 'interrupted')
     assert.deepEqual(persisted.proposals, [])
