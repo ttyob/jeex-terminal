@@ -62,11 +62,6 @@ const description = computed(() =>
         <clipPath :id="`${uid}-clip`">
           <rect x="1" y="1" width="80" height="12" rx="2" />
         </clipPath>
-        <linearGradient :id="`${uid}-shimmer`" x1="0%" y1="0%" x2="100%" y2="0%">
-          <stop offset="0%" stop-color="white" stop-opacity="0" />
-          <stop offset="50%" stop-color="white" stop-opacity="0.32" />
-          <stop offset="100%" stop-color="white" stop-opacity="0" />
-        </linearGradient>
       </defs>
     </svg>
     <span
@@ -86,31 +81,6 @@ const description = computed(() =>
             height="12"
             class="res-cells-fill"
           />
-          <svg
-            v-if="metric.fillWidth > 2"
-            x="1"
-            y="1"
-            :width="metric.fillWidth"
-            height="12"
-            overflow="hidden"
-          >
-            <rect
-              x="-24"
-              y="0"
-              width="24"
-              height="12"
-              :fill="`url(#${uid}-shimmer)`"
-            >
-              <animateTransform
-                attributeName="transform"
-                type="translate"
-                from="0 0"
-                to="106 0"
-                dur="3s"
-                repeatCount="indefinite"
-              />
-            </rect>
-          </svg>
         </g>
         <line
           v-if="metric.fillWidth > 1.5 && metric.fillWidth < 79"

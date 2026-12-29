@@ -812,6 +812,7 @@ async function showLogs(item: DockerContainer) {
 }
 
 async function refreshLogs() {
+  if (document.visibilityState === "hidden") return;
   const item = logsTarget.value;
   if (!item) return;
   logsLoading.value = true;
@@ -1263,7 +1264,7 @@ function stopMonitorPolling() {
 function startMonitorPolling() {
   stopMonitorPolling();
   monitorTimer = window.setInterval(() => {
-    if (!props.modelValue || activeTab.value !== "monitor") return;
+    if (!props.modelValue || activeTab.value !== "monitor" || document.visibilityState === "hidden") return;
     void refreshMonitoring().catch(() => {});
   }, 5000);
 }

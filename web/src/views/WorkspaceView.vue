@@ -150,10 +150,24 @@ const desktopTabs = reactive<
     }
   >
 >({});
+const sidebarOpenStorageKey = "velin-sidebar-open";
+function readSidebarOpen() {
+  if (typeof window === "undefined") return true;
+  try {
+    return localStorage.getItem(sidebarOpenStorageKey) !== "false";
+  } catch {
+    return true;
+  }
+}
 const search = ref(""),
   sessionSearch = ref(""),
-  sidebarOpen = ref(true),
+  sidebarOpen = ref(readSidebarOpen()),
   mobileSidebar = ref(false);
+watch(sidebarOpen, (open) => {
+  try {
+    localStorage.setItem(sidebarOpenStorageKey, String(open));
+  } catch {}
+});
 const codeFocusMode = ref(false);
 const defaultSidebarWidth = 288;
 const sidebarWidth = ref(defaultSidebarWidth);

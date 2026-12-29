@@ -140,6 +140,7 @@ onMounted(async () => {
   try { await loadList(true); } catch (e) { listError.value = (e as Error).message; }
   if (configured.value) void api<{ models: (AgentModel & { reasoningEfforts?: string[] })[] }>('/api/agent/models').then(result => { if (!disposed) models.value = result.models; }).catch(() => {});
   poll = setInterval(() => {
+    if (document.visibilityState === 'hidden') return;
     void loadList().catch(() => {});
     if (activeID.value && !view.value.sending && !view.value.uploading) void loadChat(activeID.value, true);
   }, 4000);

@@ -91,6 +91,7 @@ function isActive(item: FileShare) {
 }
 
 async function loadShares(background = false) {
+  if (document.visibilityState === "hidden") return;
   if (background && (loading.value || refreshing.value)) return;
   if (background) refreshing.value = true;
   else loading.value = true;

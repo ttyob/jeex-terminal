@@ -87,7 +87,9 @@ defineExpose({ resetPIN });
 onMounted(() => {
   root.value?.focus({ preventScroll: true });
   updateTime();
-  clockTimer = setInterval(updateTime, 1000);
+  clockTimer = setInterval(() => {
+    if (document.visibilityState !== "hidden") updateTime();
+  }, 1000);
   document.addEventListener("visibilitychange", updateTime);
   window.addEventListener("focus", updateTime);
 });

@@ -114,6 +114,7 @@ function formatRate(value: number) {
 }
 
 function updateTrafficRate() {
+  if (document.hidden || !props.visible) return;
   const now = performance.now();
   const elapsed = trafficSampleAt ? (now - trafficSampleAt) / 1000 : 0;
   if (elapsed > 0) {

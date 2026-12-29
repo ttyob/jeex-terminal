@@ -168,6 +168,7 @@ async function command(commandText: string) {
 }
 
 async function refresh(showMessage = false) {
+  if (document.visibilityState === "hidden") return;
   if (!props.host || refreshing.value) return;
   refreshing.value = true;
   error.value = "";

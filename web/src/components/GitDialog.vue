@@ -1302,7 +1302,7 @@ watch(
     conflictCenterOpen.value = Boolean(props.initialConflict);
     void refresh().then(() => { if (props.modelValue && activeTab.value === "history") void loadHistory(true); if (props.modelValue && props.initialConflict) void loadMergeSession(); });
     remoteRefreshTimer = window.setInterval(() => {
-      if (!busy.value && !loading.value) void refreshRemoteStatus(true, true);
+      if (document.visibilityState !== "hidden" && !busy.value && !loading.value) void refreshRemoteStatus(true, true);
     }, REMOTE_REFRESH_INTERVAL);
   },
   { immediate: true },

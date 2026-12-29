@@ -16,7 +16,7 @@ function schedule(hostID: string, entry: HostPoll, delay = 5000) {
 async function poll(hostID: string, entry: HostPoll) {
   if (hosts.get(hostID) !== entry || !entry.subscribers.size || entry.busy) return;
   window.clearTimeout(entry.timer);
-  if (document.visibilityState === 'hidden') { schedule(hostID, entry); return; }
+  if (document.visibilityState === 'hidden') { schedule(hostID, entry, 60_000); return; }
   const subscribers = [...entry.subscribers];
   const subscriber = subscribers[entry.next % subscribers.length]!;
   entry.busy = true; entry.controller = new AbortController();

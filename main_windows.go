@@ -232,7 +232,7 @@ func runDesktop() (runErr error) {
 		Title: "Jeex Terminal", Width: 560, Height: 440, MinWidth: 480, MinHeight: 440,
 		BackgroundColour: options.NewRGB(16, 18, 22),
 		AssetServer:      &assetserver.Options{Handler: http.HandlerFunc(app.servePage)},
-		Windows:          &windows.Options{Theme: windows.Dark},
+		Windows:          &windows.Options{Theme: windows.Dark, ResizeDebounceMS: 80},
 		Bind:             []interface{}{app},
 		OnStartup:        func(ctx context.Context) { app.ctx = ctx },
 		OnBeforeClose: func(ctx context.Context) bool {

@@ -102,7 +102,9 @@ watch(() => [props.rootPath, props.repoRoot], () => {
 });
 watch(runningID, id => {
   if (id && timer === undefined) {
-    timer = window.setInterval(() => { nowTick.value = Date.now(); }, 1000);
+    timer = window.setInterval(() => {
+      if (document.visibilityState !== "hidden") nowTick.value = Date.now();
+    }, 1000);
   } else if (!id && timer !== undefined) {
     window.clearInterval(timer);
     timer = undefined;

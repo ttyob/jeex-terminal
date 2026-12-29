@@ -105,3 +105,18 @@ body.is-resizing-sidebar .host-group-heading {
 .mobile-overlay {
   background: color-mix(in srgb, #000 62%, transparent);
 }
+
+/* WebView2 can keep CSS animations ticking while the desktop window is hidden
+ * or minimized. Pause decorative loops until the page becomes visible again. */
+.page-hidden *,
+.page-hidden *::before,
+.page-hidden *::after,
+.window-inactive *,
+.window-inactive *::before,
+.window-inactive *::after {
+  animation-play-state: paused !important;
+}
+
+.terminal-pane.inactive .status-dot.attached::after {
+  animation: none;
+}

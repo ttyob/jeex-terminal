@@ -38,6 +38,7 @@ function stopRefresh() {
 }
 
 async function loadShares() {
+  if (document.visibilityState === "hidden") return;
   if (!props.session) return;
   if (!shares.value.length) loading.value = true;
   try {

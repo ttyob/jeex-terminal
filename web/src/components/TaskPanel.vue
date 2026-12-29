@@ -9,7 +9,7 @@ const props = defineProps<{ sessions: TerminalSession[] }>();
 const command = ref(""); const targets = ref<string[]>([]); const tasks = ref<Task[]>([]); const loading = ref(false); let timer: number | undefined;
 async function load() { tasks.value = await api<Task[]>("/api/tasks").catch(() => []); }
 async function submit() { if (!command.value.trim() || !targets.value.length) return ElMessage.warning("请输入命令并选择终端"); loading.value = true; try { const task = await api<Task>("/api/tasks", { method: "POST", body: json({ command: command.value, sessionIDs: targets.value }) }); tasks.value.unshift(task); command.value = ""; ElMessage.success("任务已加入队列"); } catch (error) { ElMessage.error(error instanceof Error ? error.message : "任务创建失败"); } finally { loading.value = false; } }
-function startPolling() { if (timer === undefined) timer = window.setInterval(load, 2000); }
+function startPolling() { if (timer === undefined) timer = window.setInterval(() => { if (document.visibilityState !== "hidden") void load(); }, 2000); }
 onMounted(async () => { await load(); startPolling(); }); onBeforeUnmount(() => { if (timer !== undefined) window.clearInterval(timer); });
 function statusLabel(value: string) { return ({ queued: "排队中", running: "执行中", completed: "已发送", failed: "失败" } as Record<string, string>)[value] || value; }
 </script>
