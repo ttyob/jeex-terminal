@@ -16,6 +16,8 @@ import { terminalXtermTheme } from "../themePresets";
 import { terminalClipboardFiles } from "../terminalClipboard";
 import { handleTerminalKeyEvent, terminalNewlineInput } from "../terminalKeyboard";
 import { normalizeTerminalWheelDelta } from "../terminalWheel";
+import { createTerminalHyperlinkHandler, createTerminalLinkProvider, type TerminalLinkKind } from "../terminalLinks";
+import { openLinkPreview } from "../linkPreview";
 
 const route = useRoute();
 const token = computed(() => String(route.params.token || ""));
@@ -75,8 +77,21 @@ onMounted(async () => {
 
 onBeforeUnmount(dispose);
 
+// A shared viewer has no host file access, but a link must still open the
+// preview dialog. xterm's default handler navigates the whole document instead.
+function activateSharedLink(event: MouseEvent, value: string, kind: TerminalLinkKind) {
+  event.preventDefault();
+  if (openLinkPreview(value)) return;
+  ElMessage.warning(kind === "url" ? "无法识别此链接" : "分享终端无法打开该文件");
+}
+
 function initializeTerminal() {
   if (!terminalHost.value) return;
+  const hyperlinks = createTerminalHyperlinkHandler(
+    () => terminal,
+    activateSharedLink,
+    () => ElMessage.warning("不支持此链接类型"),
+  );
   terminal = new Terminal({
     cursorBlink: true,
     disableStdin: true,
@@ -86,12 +101,14 @@ function initializeTerminal() {
     scrollback: 100000,
     scrollSensitivity: 1,
     theme: terminalTheme,
+    linkHandler: hyperlinks.linkHandler,
   });
   fit = new FitAddon();
   terminal.loadAddon(fit);
   search = new SearchAddon();
   terminal.loadAddon(search);
   terminal.open(terminalHost.value);
+  terminal.registerLinkProvider(createTerminalLinkProvider(terminal, activateSharedLink));
   for (const final of ["h", "l"])
     terminal.parser.registerCsiHandler({ prefix: "?", final }, (params) => {
       // Plain SSH sessions run full-screen programs (vim, less) on the alternate
@@ -206,7 +223,7 @@ function connectSocket() {
     connected.value = true;
     connecting.value = false;
     heartbeat = window.setInterval(() => {
-      if (current.readyState === WebSocket.OPEN)
+      if (current.readyState === WebSocket.OPEN && document.visibilityState !== "hidden")
         current.send(JSON.stringify({ type: "ping" }));
     }, 5000);
   };

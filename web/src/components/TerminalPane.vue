@@ -13,12 +13,8 @@ import "@xterm/xterm/css/xterm.css";
 import { CanvasAddon } from "@xterm/addon-canvas";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
-import QrcodeVue from "qrcode.vue";
 import {
   ArrowDown,
-  Copy,
-  Download,
-  ExternalLink,
   Eye,
   X,
 } from "@lucide/vue";
@@ -37,6 +33,7 @@ import { normalizeTerminalSelection, attachScrollingSelection } from "../termina
 import { activateTerminalLinkAt, createTerminalLinkProvider, createTerminalHyperlinkHandler, installTerminalHyperlinkRangeGuard, type TerminalLinkKind } from "../terminalLinks";
 import { detectTerminalImagePanel } from "../terminalImagePreview";
 import ImagePreviewDialog from "./ImagePreviewDialog.vue";
+import LinkPreviewDialog from "./LinkPreviewDialog.vue";
 import TerminalResourceStrip from "./TerminalResourceStrip.vue";
 
 const props = withDefaults(
@@ -96,13 +93,6 @@ const inlineImagePreview = ref<{
   style: Record<string, string>;
 }>();
 const inlineImagePreviewLoaded = ref(false);
-const linkPreviewHost = computed(() => {
-  try {
-    return new URL(linkPreviewURL.value).host;
-  } catch {
-    return "";
-  }
-});
 const helloReceived = ref(false);
 let terminal: Terminal | undefined;
 let terminalHyperlinks: ReturnType<typeof createTerminalHyperlinkHandler> | undefined;
@@ -1257,6 +1247,9 @@ function showReplayPreview(data: Uint8Array) {
     theme: terminalXtermTheme(props.preferences.terminalTheme),
     scrollback: 0,
     smoothScrollDuration: 0,
+    // Without a handler xterm falls back to window.open() + location.href, which
+    // replaces the desktop window while the preview covers the live terminal.
+    linkHandler: terminalHyperlinks?.linkHandler,
   });
   replayPreviewHost = host;
   replayPreviewTerminal = preview;
@@ -1476,7 +1469,7 @@ function connectSocket() {
 	latencyPingAt = 0;
 	reconnectAttempts = 0;
     const sendPing = () => {
-      if (current.readyState !== WebSocket.OPEN || latencyPingAt) return;
+      if (current.readyState !== WebSocket.OPEN || latencyPingAt || document.visibilityState === "hidden") return;
       latencyPingAt = performance.now();
       current.send(JSON.stringify({ type: "ping" }));
     };
@@ -2016,6 +2009,7 @@ function liveResize() {
 }
 function handleObservedResize() {
   if (!props.visible || !fit || !terminal) return;
+  if (document.visibilityState === "hidden") return;
   if (props.floating && props.resizeSuspended) return;
   if (document.body.classList.contains("is-resizing-panes") || replaying) return;
   // Reflow continuously while dragging the browser window border instead of
@@ -2036,6 +2030,7 @@ function handleObservedResize() {
 }
 function resize(immediate = false) {
   if (!props.visible || !fit || !terminal) return;
+  if (document.visibilityState === "hidden") return;
   if (props.floating && props.resizeSuspended) return;
   // Pane dragging and history replay can both trigger many layout changes.
   // Let the container move first and perform one terminal reflow afterward.
@@ -2165,14 +2160,6 @@ function directDownloadPath(path: string) {
   link.href = `/api/sftp/${encodeURIComponent(props.session.hostID)}/download?path=${encodeURIComponent(path)}&session=${encodeURIComponent(props.session.id)}`;
   link.click();
 }
-
-function downloadLinkPreview() {
-  if (linkPreviewDownloadURL.value) {
-    const link = document.createElement("a");
-    link.href = linkPreviewDownloadURL.value;
-    link.click();
-  }
-}
 function remoteImagePath(value: string) {
   const trimmed = value.trim().replace(/^['"`]|['"`]$/g, "");
   if (trimmed.startsWith("file://")) {
@@ -2241,8 +2228,17 @@ function updateInlineImagePreview() {
   };
 }
 function scheduleInlineImagePreview() {
+  if (!props.visible || document.visibilityState === "hidden") return;
   if (inlineImagePreviewFrame !== undefined) return;
   inlineImagePreviewFrame = requestAnimationFrame(updateInlineImagePreview);
+}
+function syncTerminalVisibility() {
+  if (!terminal) return;
+  terminal.options.cursorBlink = props.preferences.cursorBlink && props.visible && document.visibilityState !== "hidden";
+  if (props.visible && document.visibilityState !== "hidden") {
+    scheduleInlineImagePreview();
+    resize();
+  }
 }
 function handleInlineImageError() {
   if (inlineImagePreview.value) inlineImagePreviewFailedPath = inlineImagePreview.value.path;
@@ -2343,29 +2339,6 @@ function activateTerminalLink(event: MouseEvent, value: string, kind: TerminalLi
   else if (kind === "file") void downloadTerminalLink(event, value);
   else if (kind === "file-name") void openTerminalFileName(event, value);
   else previewTerminalLink(event, value);
-}
-async function copyTerminalLink() {
-  try {
-    await navigator.clipboard.writeText(linkPreviewURL.value);
-    ElMessage.success("链接已复制");
-  } catch {
-    const input = document.createElement("textarea");
-    input.value = linkPreviewURL.value;
-    input.style.position = "fixed";
-    input.style.opacity = "0";
-    document.body.appendChild(input);
-    input.select();
-    const copied = document.execCommand("copy");
-    input.remove();
-    if (copied) ElMessage.success("链接已复制");
-    else ElMessage.error("浏览器禁止访问剪贴板");
-  }
-}
-function openTerminalLink() {
-  const popup = window.open();
-  if (!popup) return ElMessage.warning("浏览器阻止了新标签页");
-  popup.opener = null;
-  popup.location.href = linkPreviewURL.value;
 }
 async function sendInput(data: string, options: { confirmPaste?: boolean } = {}) {
   if (!data) return;
@@ -2770,13 +2743,14 @@ function notifyOscAttention() {
 }
 onMounted(() => {
   window.addEventListener("offline", networkLost); window.addEventListener("online", networkRestored);
+  document.addEventListener("visibilitychange", syncTerminalVisibility);
   terminalHyperlinks = createTerminalHyperlinkHandler(() => terminal, activateTerminalLink,
     () => ElMessage.warning("不支持此链接类型"));
   terminal = new Terminal({
     linkHandler: terminalHyperlinks.linkHandler,
     cols: initialTerminalDimensions.cols,
     rows: initialTerminalDimensions.rows,
-    cursorBlink: props.preferences.cursorBlink,
+    cursorBlink: props.preferences.cursorBlink && props.visible && document.visibilityState !== "hidden",
     cursorStyle: props.preferences.cursorStyle,
     fontSize: props.preferences.fontSize,
     lineHeight: props.preferences.lineHeight,
@@ -2988,9 +2962,13 @@ watch(
 watch(
   () => props.visible,
   (visible) => {
+    if (terminal) {
+      terminal.options.cursorBlink = props.preferences.cursorBlink && visible && document.visibilityState !== "hidden";
+    }
     if (visible) {
-          emit("attention", props.session.id, "clear");
+      emit("attention", props.session.id, "clear");
       resize();
+      scheduleInlineImagePreview();
     }
   },
 );
@@ -3016,7 +2994,7 @@ watch(
   ([cursorStyle, cursorBlink]) => {
     if (terminal) {
       terminal.options.cursorStyle = cursorStyle;
-      terminal.options.cursorBlink = cursorBlink;
+      terminal.options.cursorBlink = cursorBlink && props.visible && document.visibilityState !== "hidden";
     }
   },
 );
@@ -3038,6 +3016,7 @@ watch(
 );
 onBeforeUnmount(() => {
   window.removeEventListener("offline", networkLost); window.removeEventListener("online", networkRestored);
+  document.removeEventListener("visibilitychange", syncTerminalVisibility);
   disposed = true;
   scrollingSelection?.dispose();
   filePasteAbort?.abort();
@@ -3245,45 +3224,15 @@ defineExpose({
       ><span>{{ statusMessage }}</span
       ><el-button size="small" @click="ensureAttached">{{ status === 'host_key_required' ? '确认主机指纹' : status === 'auth_required' ? '输入凭据' : '重新连接' }}</el-button>
     </div>
-    <el-dialog
+    <LinkPreviewDialog
       v-model="linkPreviewOpen"
-      class="terminal-link-dialog"
-      :title="linkPreviewFileName ? '扫码下载文件' : '扫描二维码'"
-      width="min(420px, calc(100vw - 28px))"
-      append-to-body
-      destroy-on-close
+      :url="linkPreviewURL"
+      :file-name="linkPreviewFileName"
+      :download-url="linkPreviewDownloadURL"
+      :expires-at="linkPreviewExpiresAt"
+      :loading="linkPreviewLoading"
       @closed="closeLinkPreview"
-    >
-      <div class="terminal-link-preview" aria-live="polite">
-        <div class="terminal-link-qr">
-          <div v-if="linkPreviewLoading" class="terminal-link-loading" role="status">
-            <span class="terminal-link-loading-spinner" aria-hidden="true"></span>
-            <small>正在生成临时下载链接…</small>
-          </div>
-          <QrcodeVue
-            v-else-if="linkPreviewURL"
-            :value="linkPreviewURL"
-            :size="232"
-            level="L"
-            render-as="svg"
-            background="#ffffff"
-            foreground="#111318"
-          />
-        </div>
-        <strong>{{ linkPreviewFileName || linkPreviewHost }}</strong>
-        <code v-if="linkPreviewURL" :title="linkPreviewURL">{{ linkPreviewURL }}</code>
-        <small v-if="linkPreviewFileName && linkPreviewExpiresAt">
-          扫码后直接下载 · 有效至 {{ new Date(linkPreviewExpiresAt).toLocaleString('zh-CN', { hour12: false }) }}
-        </small>
-      </div>
-      <template #footer>
-        <el-button :icon="Copy" :disabled="!linkPreviewURL" @click="copyTerminalLink">复制链接</el-button>
-        <el-button v-if="linkPreviewDownloadURL" :icon="Download" @click="downloadLinkPreview">直接下载</el-button>
-        <el-button :icon="ExternalLink" :disabled="!linkPreviewURL" @click="openTerminalLink"
-          >浏览器打开</el-button
-        >
-      </template>
-    </el-dialog>
+    />
     <ImagePreviewDialog
       v-model="imagePreviewOpen"
       :source="imagePreviewSource"

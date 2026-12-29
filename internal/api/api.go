@@ -165,7 +165,7 @@ func newAPI(cfg config.Config, s *store.Store, v *security.Vault, t *terminal.Ma
 
 func (a *API) Router() http.Handler {
 	r := chi.NewRouter()
-	r.Use(a.requestID, a.recoverer, a.requestLog, a.securityHeaders, a.csrfProtection)
+	r.Use(a.requestID, a.recoverer, a.requestLog, documentNavigationGuard, a.securityHeaders, a.csrfProtection)
 	r.Use(a.markedWebServiceProxy)
 	r.Get("/api/health", a.ready)
 	r.Get("/api/health/live", a.live)
@@ -512,6 +512,96 @@ func logRequestPath(path string) string {
 	}
 	return path
 }
+
+// documentNavigationGuard keeps a stray top-level navigation on an API or
+// WebSocket endpoint from replacing the application document. Opening a failed
+// download or API call in the same window would otherwise strand the user on a
+// raw error page — the Windows client runs in a WebView with no back button.
+// Only real document navigations are touched; fetch() and working downloads
+// keep their status codes.
+func documentNavigationGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || !strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest")), "document") ||
+			!strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/ws/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		nav := &navigationWriter{ResponseWriter: w}
+		next.ServeHTTP(nav, r)
+		nav.commit()
+	})
+}
+
+type navigationWriter struct {
+	http.ResponseWriter
+	status   int
+	pending  bool
+	done     bool
+	discard  bool
+	hijacked bool
+}
+
+func (w *navigationWriter) WriteHeader(status int) {
+	if w.pending || w.done {
+		return
+	}
+	w.status, w.pending = status, true
+}
+
+func (w *navigationWriter) Write(value []byte) (int, error) {
+	w.commit()
+	if w.discard {
+		return len(value), nil
+	}
+	return w.ResponseWriter.Write(value)
+}
+
+func (w *navigationWriter) Flush() {
+	w.commit()
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+// A WebSocket upgrade that happens to be a document request must still be
+// able to take over the connection; writing a redirect afterwards would
+// corrupt the protocol bytes already sent.
+func (w *navigationWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hijacker, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("hijacking not supported")
+	}
+	w.hijacked = true
+	return hijacker.Hijack()
+}
+
+func (w *navigationWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *navigationWriter) commit() {
+	if w.done || w.hijacked {
+		return
+	}
+	w.done = true
+	status := w.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	if status < http.StatusBadRequest {
+		w.ResponseWriter.WriteHeader(status)
+		return
+	}
+	// The handler already decided this is an error, so replace it with a trip
+	// back to the app instead of rendering JSON (or an empty 400 page).
+	w.discard = true
+	header := w.ResponseWriter.Header()
+	for _, name := range []string{"Content-Disposition", "Content-Encoding", "Content-Length", "Content-Security-Policy", "Content-Type"} {
+		header.Del(name)
+	}
+	header.Set("Cache-Control", "no-store")
+	header.Set("Location", "/")
+	w.ResponseWriter.WriteHeader(http.StatusSeeOther)
+}
+
 func (a *API) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
